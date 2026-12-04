@@ -3,9 +3,11 @@
 
 pub mod config;
 pub mod engine;
+pub mod fuzzy;
 pub mod index;
 pub mod journal;
 pub mod launch;
+pub mod markdown;
 pub mod model;
 pub mod net;
 pub mod sync;
