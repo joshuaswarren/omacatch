@@ -57,6 +57,7 @@ source = /usr/share/omacatch/hypr/omacatch-float.conf
 | `Ctrl+S` | save the current filter as a workspace |
 | `Ctrl+1..9` | apply the Nth saved workspace |
 | `Ctrl+Enter` | run the selected action on the open note |
+| `Ctrl+K` | quick-switcher: fuzzy-jump to notes, tags, workspaces, actions |
 | `f` | flag note |
 | `e` | archive note |
 | `Delete` | trash note |
@@ -84,6 +85,39 @@ omacatch://runAction?id=...&text=...
 ```
 
 The desktop entry registers the handler; the CLI also accepts a URL directly.
+
+## Sync (local-first)
+
+The whole store exports to ONE atomic JSON file (`omacatch-sync.json`) in a
+directory you control — Syncthing folder, Tailscale share, git checkout.
+`omacatch sync --dir ~/Sync/omacatch` merges the remote bundle with
+deterministic last-writer-wins (newest modified wins; ties break on id) and
+never drops a divergent side: the loser becomes a conflict-copy note titled
+`title (conflict <stamp>)`. Tags and workspaces merge additively.
+
+```sh
+omacatch sync --dir ~/Sync/omacatch
+```
+
+## Action bundles
+
+```sh
+omacatch actions init-pack    # install the built-in starter pack (idempotent)
+omacatch actions export ~/actions.json
+omacatch actions import ~/actions.json
+```
+
+The starter pack: Copy, Copy Title And Body, Save To Obsidian Vault,
+Append To Daily Note, Open URL, Run Shell, Run Python. Shell and Python
+steps only run interactively — actions triggered by an omacatch:// link are
+restricted to the non-code steps, and note content reaches code steps via
+stdin and OMACATCH_* environment variables, never inside the command string.
+
+## Cold start
+
+`omacatch-capture` opens the floating capture window; the store-open and
+note-create critical path is gated by CI at < 100 ms (measured median on the
+dev box: ~10-25 ms).
 
 ## CLI
 

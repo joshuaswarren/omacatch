@@ -198,7 +198,34 @@ class MainWindow(Gtk.ApplicationWindow):
         dlg = HistoryDialog(self, self.store, self.editor.note_id, restored)
         dlg.present()
 
-    # -- keys ------------------------------------------------------------
+    def _show_switcher(self):
+        from .switcher import SwitcherDialog
+
+        def picked(kind, value):
+            if kind == "note":
+                self.open_note(value)
+            elif kind == "tag":
+                self.list.tag_filter.set_text(value)
+                self.list.reload(self.list.search.get_text())
+            elif kind == "workspace":
+                ws = self.store.workspace(value)
+                if ws:
+                    self.apply_workspace(ws["spec"])
+            elif kind == "action":
+                it = self.action_model.get_iter_first()
+                idx = 0
+                while it is not None:
+                    if self.action_model[it][1] == value:
+                        self.action_combo.set_active(idx)
+                        break
+                    it = self.action_model.iter_next(it)
+                    idx += 1
+                self._run_action()
+
+        dlg = SwitcherDialog(self, self.store, picked)
+        dlg.present()
+
+    # -- actions ---------------------------------------------------------
 
     def _on_key(self, _, keyval, __, state, ___):
         name = Gdk.keyval_name(keyval)
@@ -213,6 +240,9 @@ class MainWindow(Gtk.ApplicationWindow):
             return True
         if ctrl and name == "h":
             self._show_history()
+            return True
+        if ctrl and name == "k":
+            self._show_switcher()
             return True
         if ctrl and name == "s":
             self.save_workspace()
@@ -354,8 +384,10 @@ def run_main() -> int:
     from gi.repository import Adw, Gio
 
     from . import APP_ID
+    from .bundles import init_starter_pack
 
     store = Store(db_path())
+    init_starter_pack(store)  # idempotent by name; edits are kept
     app = Adw.Application(application_id=APP_ID,
                           flags=Gio.ApplicationFlags.HANDLES_OPEN)
     win = None

@@ -54,6 +54,7 @@ def _clip_copy(text: str) -> str:
 
 
 def _export(path: str, text: str) -> str:
+    path = os.path.expanduser(path)
     with open(path, "w") as f:
         f.write(text)
     return f"export: wrote {len(text)} bytes to {path}"

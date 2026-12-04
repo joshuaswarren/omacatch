@@ -23,3 +23,5 @@ jobs:
         run: pytest -q
       - name: Per-keystroke commit benchmark (p99 budget 2 ms)
         run: python tools/bench_commit.py
+      - name: Capture cold-start benchmark (< 100 ms)
+        run: python tools/bench_startup.py
