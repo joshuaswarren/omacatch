@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Omaspool: a thread spool. Original minimal mark. -->
+  <g fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round">
+    <!-- flanges -->
+    <path d="M18 8 h28" />
+    <path d="M18 56 h28" />
+    <!-- spool body -->
+    <path d="M24 8 v48" />
+    <path d="M40 8 v48" />
+    <!-- wound thread -->
+    <path d="M24 18 h16" stroke-width="2.5" opacity="0.85" />
+    <path d="M24 26 h16" stroke-width="2.5" opacity="0.85" />
+    <path d="M24 34 h16" stroke-width="2.5" opacity="0.85" />
+    <path d="M24 42 h16" stroke-width="2.5" opacity="0.85" />
+    <!-- loose thread leaving the spool -->
+    <path d="M40 42 q10 2 12 12" stroke-width="2.5" />
+  </g>
+</svg>

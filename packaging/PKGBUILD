@@ -1,0 +1,33 @@
+# Maintainer: Joshua Warren
+pkgname=omaspool
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Instant-capture notepad for Omarchy with per-keystroke durable storage"
+arch=('any')
+url="https://github.com/joshuaswarren/omaspool"
+license=('MIT')
+depends=('python>=3.11' 'python-gobject' 'gtk4' 'gtksourceview5' 'libadwaita' 'sqlite')
+makedepends=('python-build' 'python-installer' 'python-setuptools' 'python-wheel')
+source=("git+${url}.git#tag=v${pkgver}")
+sha256sums=('SKIP')
+
+build() {
+    cd "omaspool"
+    python -m build --wheel --no-isolation
+}
+
+package() {
+    cd "omaspool"
+    python -m installer --destdir="$pkgdir" dist/*.whl
+    install -Dm644 data/com.omarchy.Omaspool.desktop \
+        "$pkgdir/usr/share/applications/com.omarchy.Omaspool.desktop"
+    install -Dm644 data/com.omarchy.Omaspool.Capture.desktop \
+        "$pkgdir/usr/share/applications/com.omarchy.Omaspool.Capture.desktop"
+    install -Dm644 assets/omaspool.svg \
+        "$pkgdir/usr/share/icons/hicolor/scalable/apps/com.omarchy.Omaspool.svg"
+    install -Dm644 packaging/hypr/omaspool-bind.conf \
+        "$pkgdir/usr/share/omaspool/hypr/omaspool-bind.conf"
+    install -Dm644 packaging/hypr/omaspool-float.conf \
+        "$pkgdir/usr/share/omaspool/hypr/omaspool-float.conf"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/omaspool/LICENSE"
+}
