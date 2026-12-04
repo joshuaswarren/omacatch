@@ -178,3 +178,62 @@ def test_merge_is_symmetric(tmp_path):
     # random, so symmetry holds over the content multiset
     assert sorted(n["content"] for n in ab["notes"]) == \
         sorted(n["content"] for n in ba["notes"])
+
+
+def test_an_edit_of_the_stored_version_is_a_fast_forward_not_a_conflict():
+    """A client that sends `base` = the modified it last synced, and edited that
+    version, replaces it cleanly. Before `base`, every push of an edited note
+    left a conflict copy of the user's own previous text on the service."""
+    merge_bundles = servermod.merge_bundles
+
+    stored = bundle(("a", "typed", 100.0))
+    pushed = bundle(("a", "typed more", 101.0))
+    pushed["notes"][0]["base"] = 100.0
+    merged, summary = merge_bundles(stored, pushed)
+    assert summary == {"created": 0, "updated": 1, "conflicted": 0}
+    assert [n["content"] for n in merged["notes"]] == ["typed more"]
+    assert "base" not in merged["notes"][0]
+
+
+def test_without_base_or_from_an_older_base_both_edits_survive():
+    merge_bundles = servermod.merge_bundles
+
+    stored = bundle(("a", "edited elsewhere", 105.0))
+    for base in (None, 100.0):
+        pushed = bundle(("a", "edited here", 106.0))
+        if base is not None:
+            pushed["notes"][0]["base"] = base
+        merged, summary = merge_bundles(stored, pushed)
+        assert summary["conflicted"] == 1, base
+        assert sorted(n["content"].split(" (conflict")[0] for n in merged["notes"]) == \
+            ["edited elsewhere", "edited here"]
+
+
+def test_a_non_numeric_base_is_refused(service):
+    body = bundle(("a", "x", 1.0))
+    body["notes"][0]["base"] = "yesterday"
+    status, _, _ = _post(service, body)
+    assert status == 400
+
+
+def test_a_fast_forward_never_moves_the_stored_version_back():
+    """Codex/lab-w98 on #7: a client whose clock trails must not lower the
+    stored `modified`, or the next concurrent edit would also pass as a
+    fast-forward and silently replace the first edit."""
+    merge_bundles = servermod.merge_bundles
+
+    stored = bundle(("a", "original", 100.0))
+    slow = bundle(("a", "edit from a slow clock", 90.0))
+    slow["notes"][0]["base"] = 100.0
+    after_slow, summary = merge_bundles(stored, slow)
+    assert summary["conflicted"] == 1, "a non-advancing edit keeps both texts"
+    primary = next(n for n in after_slow["notes"] if n["id"] == "a")
+    assert primary["modified"] == 100.0
+
+    other = bundle(("a", "concurrent edit", 110.0))
+    other["notes"][0]["base"] = 100.0
+    final, _ = merge_bundles(after_slow, other)
+    texts = sorted(n["content"] for n in final["notes"])
+    assert any(t.endswith("edit from a slow clock") for t in texts), texts
+    assert "concurrent edit" in texts
+    assert all(n["modified"] >= 100.0 for n in final["notes"] if n["id"] == "a")

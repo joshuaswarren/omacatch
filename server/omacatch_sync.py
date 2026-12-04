@@ -64,13 +64,18 @@ def merge_bundles(base: dict, incoming: dict,
             continue
         local = notes.get(rid)
         if local is None:
-            notes[rid] = dict(rrow)
+            notes[rid] = _stored(rrow)
             created += 1
             continue
         if local.get("content") == rrow.get("content"):
             continue
         lmod = local.get("modified", 0.0)
         rmod = rrow.get("modified", 0.0)
+        if _is_fast_forward(rrow, lmod):
+            # the client edited the very version stored here: no conflict
+            notes[rid] = _stored(rrow)
+            updated += 1
+            continue
         if (rmod, rid) > (lmod, rid):
             winner, loser = rrow, local
         else:
@@ -84,7 +89,7 @@ def merge_bundles(base: dict, incoming: dict,
         notes[copy_id] = loser_copy
         conflicted += 1
         if winner is rrow:
-            notes[rid] = dict(rrow)
+            notes[rid] = _stored(rrow)
             updated += 1
         else:
             notes[rid] = dict(local)
@@ -124,6 +129,34 @@ def merge_bundles(base: dict, incoming: dict,
     return merged, {"created": created, "updated": updated, "conflicted": conflicted}
 
 
+def _is_fast_forward(row: dict, stored_modified) -> bool:
+    """True when the client says its edit started from the stored version AND
+    the edit moves the stored version forward.
+
+    `base` (optional, per note) is the `modified` the client last synced for
+    that note. A client that edited the version this service holds is not in
+    conflict with it; without `base` (older clients) the merge stays
+    content-only. The incoming `modified` must also be newer than the stored
+    one: the stored `modified` is what the next client's `base` is checked
+    against, so it may never go backwards. An edit from a client whose clock
+    trails takes the conflict-preserving path instead."""
+    base = row.get("base")
+    modified = row.get("modified")
+    numbers = (int, float)
+    if isinstance(base, bool) or not isinstance(base, numbers):
+        return False
+    if isinstance(modified, bool) or not isinstance(modified, numbers):
+        return False
+    if isinstance(stored_modified, bool) or not isinstance(stored_modified, numbers):
+        return False
+    return base >= stored_modified and modified > stored_modified
+
+
+def _stored(row: dict) -> dict:
+    """A note row as stored: the client's sync bookkeeping stays out."""
+    return {k: v for k, v in row.items() if k != "base"}
+
+
 def _conflict_title(content: str, now: datetime.datetime) -> str:
     base = note_title(content) or "(empty)"
     return f"{base} (conflict {now.strftime('%Y-%m-%d %H:%M:%S')})"
@@ -149,6 +182,9 @@ def validate_bundle(incoming) -> str | None:
         modified = row.get("modified")
         if modified is not None and not isinstance(modified, (int, float)):
             return "note modified must be a number"
+        base = row.get("base")
+        if base is not None and (isinstance(base, bool) or not isinstance(base, (int, float))):
+            return "note base must be a number"
     if not isinstance(incoming.get("tags", []), list) or \
             not isinstance(incoming.get("note_tags", []), list) or \
             not isinstance(incoming.get("workspaces", []), list):
