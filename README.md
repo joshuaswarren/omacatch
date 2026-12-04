@@ -41,6 +41,18 @@ source = /usr/share/omacatch/hypr/omacatch-bind.conf
 source = /usr/share/omacatch/hypr/omacatch-float.conf
 ```
 
+For instant wake — the launcher or hotkey raises the window with no Python
+start — enable the resident service:
+
+```sh
+systemctl --user enable --now omacatch.service
+```
+
+The service holds the app resident and hides the window on close instead of
+exiting. The desktop file and binds talk to it over D-Bus; without the unit
+they still work — activation starts the service on first press — but that
+first press is a cold start.
+
 ## Keys
 
 | Key | Action |

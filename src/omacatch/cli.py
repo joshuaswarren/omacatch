@@ -12,6 +12,13 @@ from .store import INBOX, Store
 def main(argv: list[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:]) if argv is None else list(argv)
 
+    # Resident service mode: the systemd unit and the D-Bus activation file
+    # launch the app this way; GApplication gets the flag back in argv.
+    service = False
+    if "--gapplication-service" in raw_argv:
+        raw_argv.remove("--gapplication-service")
+        service = True
+
     # omacatch:// URLs are handled BEFORE argparse: parse_args has required
     # subcommands and would SystemExit(2) on a bare URL argument.
     if raw_argv and raw_argv[0].startswith("omacatch://"):
@@ -116,7 +123,7 @@ def main(argv: list[str] | None = None) -> int:
             return run_capture()
         elif args.cmd == "open":
             from .window import run_main
-            return run_main()
+            return run_main(service=service)
         return 0
     finally:
         store.close()

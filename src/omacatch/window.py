@@ -37,10 +37,11 @@ MIN_W, MIN_H = 360, 400
 
 
 class MainWindow(Gtk.ApplicationWindow):
-    def __init__(self, app, store: Store):
+    def __init__(self, app, store: Store, resident: bool = False):
         super().__init__(application=app, title="Omacatch")
         self.set_default_size(DEFAULT_W, DEFAULT_H)
         self.set_size_request(MIN_W, MIN_H)
+        self.resident = resident
         self.store = store
         self.cfg = self._load_cfg()
         ui = self.cfg.get("ui") or {}
@@ -101,21 +102,21 @@ class MainWindow(Gtk.ApplicationWindow):
             from gi.repository import GLib
 
             self.sync = SyncScheduler(store, sync,
-                                      on_state=self._sync_state, glib=GLib)
+                                      on_state=self._sync_state, glib=GLib,
+                                      export_bundle=_export_off_main)
             self.editor.on_save = self.sync.note_saved
         self.apply_ui_config()
         self.reload_actions()
         self.reload_workspaces()
-        self._launch()
 
     # -- launch-to-type ---------------------------------------------------
 
     def _on_close_request(self, *_):
-        self.store.purge_empty_notes()
+        self.store.purge_empty_notes_async()
+        if self.resident:
+            self.set_visible(False)  # the service stays; the window hides
+            return True  # swallow the close so the window object survives
         return False  # allow the close
-
-    def _launch(self):
-        self.reactivate()
 
     def reactivate(self):
         """Launch or re-activation: reuse the last active note within the
@@ -123,14 +124,18 @@ class MainWindow(Gtk.ApplicationWindow):
         timeout = self.new_note_timeout
         last = self.store.latest_active()
         age = (time.time() - last["accessed"]) if last else None
-        if launch.should_reuse(timeout, age) and last:
-            self.list.reload()
+        pending_id = self.store.latest_pending()
+        if last is None and pending_id is not None:
+            # Typed text still in flight: the row reads empty but is not.
+            self.open_note(pending_id)
+        elif launch.should_reuse(timeout, age) and last:
             self.open_note(last["id"])
         else:
-            self.store.purge_empty_notes()
-            note_id = self.store.create_note()
-            self.list.reload()
+            self.store.purge_empty_notes_async()
+            note_id = self.store.create_note_async()
             self.open_note(note_id)
+        # The list rebuild (query + row widgets) follows the raise by a frame.
+        GLib.idle_add(self.list.reload, self.list.search.get_text())
         GLib.idle_add(self.editor.view.grab_focus)
         GLib.idle_add(self._refresh_counts)
 
@@ -138,8 +143,8 @@ class MainWindow(Gtk.ApplicationWindow):
         """Switch away from the current note: empty never-typed notes die."""
         if self.current_note_id and self.current_note_id != note_id:
             if launch.is_untyped(self.editor._text()):
-                self.store.purge_empty_notes(keep_id=note_id)
-                self.list.reload(self.list.search.get_text())
+                self.store.purge_empty_notes_async(keep_id=note_id)
+                GLib.idle_add(self.list.reload, self.list.search.get_text())
 
     def open_note(self, note_id: str) -> None:
         self._switch_note(note_id)
@@ -273,9 +278,9 @@ class MainWindow(Gtk.ApplicationWindow):
     # -- notes ------------------------------------------------------------
 
     def _new_note(self):
-        self.store.purge_empty_notes()
-        note_id = self.store.create_note()
-        self.list.reload()
+        self.store.purge_empty_notes_async()
+        note_id = self.store.create_note_async()
+        GLib.idle_add(self.list.reload, self.list.search.get_text())
         self.open_note(note_id)
         GLib.idle_add(self.editor.view.grab_focus)
 
@@ -331,7 +336,8 @@ class MainWindow(Gtk.ApplicationWindow):
             from gi.repository import GLib
 
             self.sync = SyncScheduler(self.store, sync,
-                                      on_state=self._sync_state, glib=GLib)
+                                      on_state=self._sync_state, glib=GLib,
+                                      export_bundle=_export_off_main)
             self.editor.on_save = self.sync.note_saved
         elif not sync and self.sync is not None:
             self.sync.stop()  # cleared in Settings: cancel timers cleanly
@@ -341,7 +347,8 @@ class MainWindow(Gtk.ApplicationWindow):
             from gi.repository import GLib
 
             self.sync = SyncScheduler(self.store, sync,
-                                      on_state=self._sync_state, glib=GLib)
+                                      on_state=self._sync_state, glib=GLib,
+                                      export_bundle=_export_off_main)
             self.editor.on_save = self.sync.note_saved
 
     def _show_history(self):
@@ -444,19 +451,19 @@ class MainWindow(Gtk.ApplicationWindow):
         if note_id:
             note = self.store.get_note(note_id)
             if note:
-                self.store.set_flag(note_id, not note["flagged"])
+                self.store.set_flag_async(note_id, not note["flagged"])
 
     def _archive_selected(self):
         note_id = self.list.current_note_id()
         if note_id:
-            self.store.set_folder(note_id, ARCHIVE)
-            self.list.reload()
+            self.store.set_folder_async(note_id, ARCHIVE)
+            GLib.idle_add(self.list.reload)
 
     def _trash_selected(self):
         note_id = self.list.current_note_id()
         if note_id:
-            self.store.set_folder(note_id, TRASH)
-            self.list.reload()
+            self.store.set_folder_async(note_id, TRASH)
+            GLib.idle_add(self.list.reload)
 
     def _toggle_preview(self):
         visible = not self.preview.get_visible()
@@ -611,46 +618,88 @@ class NoteList(Gtk.Box):
                 "order": "modified DESC"}
 
 
-def run_main() -> int:
+def run_main(service: bool = False) -> int:
+    """The app. With ``service=True`` the process registers as a GApplication
+    service, holds itself resident, and hides its window on close instead of
+    exiting — later activations present the same window in one round-trip."""
+    import sys
+
     from gi.repository import Adw, Gio
 
     from . import APP_ID
     from .bundles import init_starter_pack
+    from .capture import CaptureWindow
 
     store = Store(db_path())
     init_starter_pack(store)  # idempotent by name; edits are kept
+    store.attach_writer()  # the fsync path moves off the GTK thread
     app = Adw.Application(application_id=APP_ID,
                           flags=Gio.ApplicationFlags.HANDLES_OPEN)
     win = None
+    capture = None
+
+    def on_capture(_action, _param):
+        nonlocal capture
+        if capture is None:
+            capture = CaptureWindow(app, store)
+            capture.connect("destroy", lambda *_: _clear_capture())
+        capture.present()
+
+    def _clear_capture():
+        nonlocal capture
+        capture = None
+
+    action = Gio.SimpleAction.new("capture", None)
+    action.connect("activate", on_capture)
+    app.add_action(action)
+
+    open_uri = Gio.SimpleAction.new("open-uri", GLib.VariantType("s"))
+    open_uri.connect("activate", on_open_uri)
+    app.add_action(open_uri)
+
+    if service:
+        # A service launch emits `startup`, not `activate`: hold here or the
+        # daemon exits on the inactivity timeout with no window ever created.
+        app.connect("startup", lambda a: a.hold())
+
+    def show(_app):
+        nonlocal win
+        if win is None:
+            win = MainWindow(_app, store, resident=service)
+        win.present()  # raise first; the note/list work follows on idle
+        GLib.idle_add(win.reactivate)
+        GLib.idle_add(win.editor.view.grab_focus)
+
+    def on_open_uri(_action, param):
+        uri = param.get_string()
+        if uri.startswith("omacatch://"):
+            _handle_url(store, uri)
+        show(app)
 
     def on_open(_app, files, _n, _hint):
         for f in files:
             url = f.get_uri()
             if url.startswith("omacatch://"):
                 _handle_url(store, url)
-        nonlocal win
-        if win is None:
-            win = MainWindow(_app, store)
-        else:
-            win.reactivate()
-        win.present()
-        GLib.idle_add(win.editor.view.grab_focus)
-
-    def on_activate(_app):
-        nonlocal win
-        if win is None:
-            win = MainWindow(_app, store)
-        else:
-            win.reactivate()  # re-launch after the timeout: fresh/reuse
-        win.present()
-        GLib.idle_add(win.editor.view.grab_focus)
+        show(_app)
 
     app.connect("open", on_open)
-    app.connect("activate", on_activate)
+    app.connect("activate", show)
+    argv = [sys.argv[0]] + (["--gapplication-service"] if service else [])
     try:
-        return app.run()
+        return app.run(argv)
     finally:
-        store.close()
+        store.close()  # drains the writer before the checkpoint
+
+
+def _export_off_main() -> dict:
+    """Bundle export on a throwaway connection: runs inside the sync worker so
+    the main thread never pays the full-table scan per flight."""
+    s = Store(db_path())
+    try:
+        return s.export_bundle()
+    finally:
+        s.close(checkpoint=False)
 
 
 def _handle_url(store, url: str) -> str:

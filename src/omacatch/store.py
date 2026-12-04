@@ -108,10 +108,67 @@ class Store:
         self.conn.executescript(SCHEMA)
         # FTS5 requires the module at open time; fail loudly if the build lacks it.
         self.conn.execute("SELECT 1 FROM notes_fts LIMIT 1")
+        self.writer = None
 
-    def close(self) -> None:
-        self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    def attach_writer(self):
+        """Spawn the background WriteQueue on this database's path."""
+        from .writer import WriteQueue
+
+        self.writer = WriteQueue(self.path)
+        return self.writer
+
+    def close(self, checkpoint: bool = True) -> None:
+        if self.writer is not None:
+            self.writer.close()
+            self.writer = None
+        if checkpoint:
+            self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         self.conn.close()
+
+    # -- queued variants ---------------------------------------------------
+    # Same statements as the inline methods, routed through the WriteQueue so
+    # the GTK thread never waits on an fsync. FIFO order on the writer's own
+    # connection keeps create/save/purge causally consistent.
+
+    def _route(self, method: str, *args):
+        if self.writer is not None:
+            return getattr(self.writer, method)(*args)
+        return getattr(self, method)(*args)
+
+    def create_note_async(self, content: str = "", folder: int = INBOX,
+                          lat: float | None = None, lon: float | None = None) -> str:
+        return self._route("create_note", content, folder, lat, lon)
+
+    def save_content_async(self, note_id: str, content: str) -> None:
+        self._route("save_content", note_id, content)
+
+    def touch_accessed_async(self, note_id: str) -> None:
+        self._route("touch_accessed", note_id)
+
+    def set_folder_async(self, note_id: str, folder: int) -> None:
+        self._route("set_folder", note_id, folder)
+
+    def set_flag_async(self, note_id: str, flagged: bool, flag_type: int = 0) -> None:
+        self._route("set_flag", note_id, flagged, flag_type)
+
+    def delete_note_async(self, note_id: str) -> None:
+        self._route("delete_note", note_id)
+
+    def purge_empty_notes_async(self, keep_id: str | None = None) -> None:
+        self._route("purge_empty_notes", keep_id)
+
+    def snapshot_async(self, note_id: str) -> None:
+        self._route("snapshot", note_id)
+
+    # Queued-but-uncommitted saves: readers overlay these so a fast
+    # switch/reactivate never renders a stale committed row.
+    def pending_content(self, note_id: str) -> str | None:
+        w = self.writer
+        return w.pending_content(note_id) if w is not None else None
+
+    def latest_pending(self) -> str | None:
+        w = self.writer
+        return w.latest_pending() if w is not None else None
 
     # -- notes -----------------------------------------------------------
 
@@ -397,9 +454,14 @@ class Store:
         return cur.rowcount
 
     def latest_active(self) -> dict | None:
-        """The most recently touched note (any folder), None when empty."""
+        """The most recently touched typed note (any folder), None when none.
+
+        Untyped rows are excluded unconditionally: an empty note must never be
+        reopened, and the exclusion cannot depend on whether a queued purge
+        has committed yet."""
         row = self.conn.execute(
-            "SELECT * FROM notes ORDER BY accessed DESC LIMIT 1").fetchone()
+            "SELECT * FROM notes WHERE TRIM(content, ' \n\t\r') != ''"
+            " ORDER BY accessed DESC LIMIT 1").fetchone()
         return dict(row) if row else None
 
     def set_accessed(self, note_id: str, when: float) -> None:

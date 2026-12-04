@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=com.omarchy.Omacatch
+Exec=omacatch --gapplication-service

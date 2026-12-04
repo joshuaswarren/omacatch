@@ -24,6 +24,8 @@ package() {
         "$pkgdir/usr/share/applications/com.omarchy.Omacatch.desktop"
     install -Dm644 data/com.omarchy.Omacatch.Capture.desktop \
         "$pkgdir/usr/share/applications/com.omarchy.Omacatch.Capture.desktop"
+    install -Dm644 data/com.omarchy.Omacatch.service \
+        "$pkgdir/usr/share/dbus-1/services/com.omarchy.Omacatch.service"
     install -Dm644 assets/omacatch.svg \
         "$pkgdir/usr/share/icons/hicolor/scalable/apps/com.omarchy.Omacatch.svg"
     install -Dm644 packaging/hypr/omacatch-bind.conf \
@@ -34,5 +36,7 @@ package() {
         "$pkgdir/usr/share/omacatch/server/omacatch_sync.py"
     install -Dm644 packaging/systemd/omacatch-sync.service \
         "$pkgdir/usr/lib/systemd/user/omacatch-sync.service"
+    install -Dm644 packaging/systemd/omacatch.service \
+        "$pkgdir/usr/lib/systemd/user/omacatch.service"
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/omacatch/LICENSE"
 }
