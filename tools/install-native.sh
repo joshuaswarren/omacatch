@@ -9,6 +9,8 @@ SOURCE_DIR=""
 BUILD=1
 START=1
 DRY_RUN=0
+ALLOW_UNSYNCED=0
+WARNED_UNSYNCED_COUNT=-1
 
 usage() {
     cat <<'EOF'
@@ -22,6 +24,7 @@ Options:
   --skip-build     do not run cargo build --release --locked
   --no-start       install files and disable the Python service, but do not
                    enable or start omacatch-native.service
+  --allow-unsynced continue even when Python-era notes have not reached sync
   --dry-run        print the actions without changing files
   -h, --help       show this help
 EOF
@@ -43,6 +46,10 @@ while (($#)); do
             ;;
         --no-start)
             START=0
+            shift
+            ;;
+        --allow-unsynced)
+            ALLOW_UNSYNCED=1
             shift
             ;;
         --dry-run)
@@ -106,6 +113,48 @@ backup_file() {
     run mv "$path" "$dest"
 }
 
+legacy_unsynced_count() {
+    python3 "$ROOT/tools/check-legacy-sync.py"
+}
+
+# The native store pulls from the sync service and does not read the Python
+# database. Refuse before touching the install when a local note is newer than
+# its last synced version, or has no sync watermark at all.
+check_unsynced() {
+    local count
+    if ! count="$(legacy_unsynced_count)"; then
+        if ((ALLOW_UNSYNCED)); then
+            echo "install-native: warning: cannot inspect Python-era sync watermarks; continuing" >&2
+            return 0
+        fi
+        echo "install-native: cannot inspect Python-era sync watermarks" >&2
+        echo "install-native: fix the database or rerun with --allow-unsynced" >&2
+        return 1
+    fi
+    if ((count == 0)); then
+        return 0
+    fi
+    if ((ALLOW_UNSYNCED)); then
+        if ((WARNED_UNSYNCED_COUNT != count)); then
+            if ((count == 1)); then
+                echo "install-native: warning: 1 local note has not reached sync; continuing" >&2
+            else
+                echo "install-native: warning: $count local notes have not reached sync; continuing" >&2
+            fi
+            WARNED_UNSYNCED_COUNT=count
+        fi
+        return 0
+    fi
+    if ((count == 1)); then
+        echo "install-native: 1 local note has not reached sync" >&2
+    else
+        echo "install-native: $count local notes have not reached sync" >&2
+    fi
+    echo "install-native: the native store pulls from sync and does not read the Python database" >&2
+    echo "install-native: run the Python app until sync is clean, or rerun with --allow-unsynced" >&2
+    return 1
+}
+
 if ((BUILD)); then
     run cargo build --release --locked --manifest-path "$ROOT/native/Cargo.toml"
 fi
@@ -117,6 +166,23 @@ for name in omacatch omacatch-app; do
         exit 1
     fi
 done
+
+# First refuse without changing anything, then stop the Python service and
+# check once more so a write committed between the two checks cannot slip by.
+if ! check_unsynced; then
+    exit 1
+fi
+PYTHON_WAS_ACTIVE=0
+if command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet omacatch.service; then
+    PYTHON_WAS_ACTIVE=1
+    run systemctl --user stop omacatch.service || true
+fi
+if ! check_unsynced; then
+    if ((PYTHON_WAS_ACTIVE)); then
+        run systemctl --user start omacatch.service || true
+    fi
+    exit 1
+fi
 
 # Keep the Python-era launcher, if present, under a rollback name. A symlink is
 # already a launcher indirection and can be replaced without preserving a copy.

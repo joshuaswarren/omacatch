@@ -121,6 +121,13 @@ Run:
 tools/install-native.sh
 ```
 
+Before cutover the installer checks the Python store read-only and refuses when a note has no
+sync watermark or is newer than the version last synced. The native store pulls from the sync
+service and does not read the Python database, so resolve those notes in the Python app first,
+or pass `--allow-unsynced` to keep them only in the Python-era backup. The check runs once
+before any file changes, then again after `omacatch.service` stops so a last committed write is
+caught too.
+
 Use `--no-start` to install without enabling `omacatch-native.service`, `--skip-build --from
 DIR` to install already-built binaries, or `--dry-run` to inspect the cutover. For a pacman
 package use `packaging/PKGBUILD.native`; it builds only the Rust workspace, installs the same
