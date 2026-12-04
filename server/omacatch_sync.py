@@ -153,6 +153,21 @@ def validate_bundle(incoming) -> str | None:
             not isinstance(incoming.get("note_tags", []), list) or \
             not isinstance(incoming.get("workspaces", []), list):
         return "tags, note_tags and workspaces must be lists"
+    for tag in incoming.get("tags", []):
+        if not isinstance(tag, dict) or not isinstance(tag.get("name"), str) \
+                or not tag["name"]:
+            return "each tag needs a string name"
+    for nt in incoming.get("note_tags", []):
+        if not isinstance(nt, dict) or not isinstance(nt.get("note_id"), str) \
+                or not isinstance(nt.get("tag_name"), str):
+            return "each note_tags entry needs string note_id and tag_name"
+    for ws in incoming.get("workspaces", []):
+        if not isinstance(ws, dict) or not isinstance(ws.get("name"), str) \
+                or not ws["name"]:
+            return "each workspace needs a string name"
+        spec = ws.get("spec")
+        if spec is not None and not isinstance(spec, (dict, str)):
+            return "workspace spec must be an object or string"
     return None
 
 

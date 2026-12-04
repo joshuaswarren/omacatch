@@ -153,6 +153,20 @@ def test_bad_body_400(service):
     assert status == 400
 
 
+def test_malformed_collection_elements_400(service):
+    """note_tags: ['x'] and friends answer 400 instead of crashing the
+    merge with an AttributeError."""
+    for body in (
+        {"format": "omacatch-sync/1", "notes": [], "note_tags": ["x"]},
+        {"format": "omacatch-sync/1", "notes": [], "note_tags": [{"note_id": 1}]},
+        {"format": "omacatch-sync/1", "notes": [], "workspaces": [7]},
+        {"format": "omacatch-sync/1", "notes": [], "workspaces": [{"spec": 3}]},
+        {"format": "omacatch-sync/1", "notes": [], "tags": [{"id": "t"}]},
+    ):
+        status, _, _ = _post(service, body)
+        assert status == 400, body
+
+
 def test_merge_is_symmetric(tmp_path):
     merge_bundles = servermod.merge_bundles
 
