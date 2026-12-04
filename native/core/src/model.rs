@@ -221,6 +221,17 @@ pub fn tag_names(input: &str) -> Vec<String> {
     input.split(',').map(str::trim).filter(|t| !t.is_empty()).map(String::from).collect()
 }
 
+/// Complete the last comma-separated part of `text` from `known` (the first tag it prefixes).
+pub fn complete_tag(text: &str, known: &[String]) -> Option<String> {
+    let (head, part) = text.rsplit_once(',').unwrap_or(("", text));
+    let want = part.trim_start();
+    if want.is_empty() {
+        return None;
+    }
+    let hit = known.iter().find(|k| k.starts_with(want) && k.as_str() != want)?;
+    Some(if head.is_empty() { hit.clone() } else { format!("{head}, {hit}") })
+}
+
 pub fn now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
@@ -271,5 +282,15 @@ mod tests {
     fn tag_input_splits_on_commas_and_trims() {
         assert_eq!(tag_names(" work, home ,,  "), ["work", "home"]);
         assert!(tag_names(" , ").is_empty());
+    }
+
+    #[test]
+    fn completes_the_last_part() {
+        let known = ["home".to_string(), "work".to_string()];
+        assert_eq!(complete_tag("wo", &known).as_deref(), Some("work"));
+        assert_eq!(complete_tag("home, w", &known).as_deref(), Some("home, work"));
+        assert_eq!(complete_tag("work", &known), None, "already whole");
+        assert_eq!(complete_tag("", &known), None);
+        assert_eq!(complete_tag("x", &known), None);
     }
 }
