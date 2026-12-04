@@ -127,6 +127,7 @@ fn main() -> glib::ExitCode {
         let ui2 = ui.clone();
         reactivate(&ui, None);
         after_next_paint(&ui.window, move || {
+            trace("first_paint");
             let main_ms = started.elapsed().as_secs_f64() * 1e3;
             let exec_ms = t0.map(|t| (config::stamp_ns().saturating_sub(t)) as f64 / 1e6);
             if bench_exit {
@@ -146,6 +147,7 @@ fn main() -> glib::ExitCode {
 fn build(app: &adw::Application, engine: Arc<Engine>) -> Rc<Ui> {
     let cfg = config::load();
     let ui_cfg = cfg.get("ui").and_then(|v| v.as_object()).cloned().unwrap_or_default();
+    trace("config_loaded");
 
     let buffer = gtk::TextBuffer::new(None);
     let view = gtk::TextView::builder()
@@ -173,6 +175,7 @@ fn build(app: &adw::Application, engine: Arc<Engine>) -> Rc<Ui> {
     body.append(&column);
     let overlay = gtk::Overlay::builder().child(&body).vexpand(true).build();
     overlay.add_overlay(&palette.root);
+    trace("widgets_built");
 
     let chars = gtk::Label::builder().label("0 chars").xalign(0.0).hexpand(true).build();
     let sync_state = gtk::Label::builder().label(if config::sync_config(&cfg).is_some() { "" } else { "local only" }).xalign(1.0).build();
@@ -190,7 +193,11 @@ fn build(app: &adw::Application, engine: Arc<Engine>) -> Rc<Ui> {
     root.append(&status);
 
     let window = adw::ApplicationWindow::builder().application(app).title("Omacatch").default_width(1000).default_height(700).content(&root).build();
+    window.connect_realize(|_| trace("window_realized"));
+    window.connect_map(|_| trace("window_mapped"));
+    trace("window_created");
     let theme = theme::install(&gtk::prelude::WidgetExt::display(&window), ui_cfg.clone());
+    trace("theme_installed");
 
     let (sync_tx, sync_rx) = async_channel::bounded::<net::Event>(net::EVENT_QUEUE);
     let syncer = config::sync_config(&cfg).map(|sc| {
@@ -198,6 +205,7 @@ fn build(app: &adw::Application, engine: Arc<Engine>) -> Rc<Ui> {
             let _ = sync_tx.send_blocking(ev);
         })
     });
+    trace("syncer_started");
 
     let ui = Rc::new(Ui {
         window,
@@ -223,6 +231,7 @@ fn build(app: &adw::Application, engine: Arc<Engine>) -> Rc<Ui> {
     sidebar::wire(&ui);
     pills::wire(&ui);
     palette::wire(&ui);
+    trace("wired");
     let u = ui.clone();
     glib::spawn_future_local(async move {
         while let Ok(ev) = sync_rx.recv().await {
@@ -438,6 +447,7 @@ fn open_launched(ui: &Rc<Ui>, timeout: Timeout, reply: Option<Reply>) {
     let u = ui.clone();
     glib::spawn_future_local(async move {
         let Ok(note) = rx.recv().await else { return };
+        trace("note_ready");
         show_note(&u, note);
         u.view.grab_focus();
         if let Some((mut stream, t0, handled, presented)) = reply {
