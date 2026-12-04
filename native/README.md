@@ -15,6 +15,7 @@ with it on disk. Its store lives in `~/.local/state/omacatch/store/`.
 | `bench/app-bench.sh`, `bench/trace.sh` | Cold start, warm wake and startup-stage timing on the live Wayland session, with a scratch store. |
 | `bench/wake-modes.sh` | Wake latency as Hyprland sees it (launcher exec to `activewindowv2`), parked vs unmapped. |
 | `bench/ui-test.sh` | The app's UI test, on an isolated GTK Broadway display. |
+| `bench/cutover-check.sh` | A fresh native store pulls a generated library from the real Python sync service on loopback, pushes it back and syncs one edit. |
 
 ## Design
 
@@ -90,6 +91,9 @@ with `Authorization: Bearer` from `sync.token_file`, read per request.
   joshuaswarren/omacatch#7. Services without that change ignore the field.
 - Sync events reach the UI through a bounded 8-entry channel. HTTP, JSON, export, and merge all
   stay off the UI thread.
+- The status line says what sync last did. Offline, it counts the notes still waiting ("offline,
+  3 notes waiting to sync") and the tooltip has the last error. Without a `sync` section it
+  reads "local only". When a merge creates or changes notes, the list is redrawn.
 
 **Theme.** `colors.toml` tokens become `@define-color` CSS (Tokyo Night when there is no theme
 file). File monitors re-apply the CSS the moment the theme changes, and `mode` switches
@@ -141,6 +145,29 @@ needed it.
 When the window is unmapped, a wake waits for the compositor to map it again, with a configure
 round trip and the next vblank. Parking removes that wait.
 
+## Cutover from the Python app
+
+The native store does not read the Python app's SQLite file. On first start with the same
+`config.json`, it pulls the whole library from the sync service. So before switching, the Python
+app must have pushed everything; its status should read synced.
+
+`bash bench/cutover-check.sh 10000` runs the real `server/omacatch_sync.py` on loopback, seeded
+with 10,000 generated notes (4,942 tag links). A fresh native store then:
+- pulls the library and matches every note, folder, flag and tag link. GET and parse took
+  154.7 ms; merge and fsync took 131.8 ms.
+- pushes it all back as its first sync. The service reported nothing created and no conflict
+  copies; the round trip took 484.6 ms.
+- syncs one edit, which arrives with no conflict copy and nothing else changed.
+- reopens from disk with all 10,000 notes, in 11.9 ms.
+
+Measured on omp-studio-local. With `base` removed from the export, the edit step fails as a
+conflict copy, so the check catches a broken watermark.
+
+Cold start is left alone. The app is resident, so a cold start happens once per login, and every
+launch after that is a sub-millisecond wake. The cheapest known cut is `GSK_RENDERER=cairo`
+(77 to 89 ms, from the R1 trace). It trades away GPU rendering for the whole session to save
+about 60 ms once.
+
 ## Not done yet
 
 - Cold start under 15 ms: it is 140 to 165 ms, mostly GTK startup and the first frame.
@@ -155,5 +182,6 @@ round trip and the next vblank. Parking removes that wait.
 cargo build --release          # needs gtk4 >= 4.14 and libadwaita >= 1.6 development files
 cargo test -p omacatch-core
 bash bench/ui-test.sh          # the window's own test, on a private Broadway display
+bash bench/cutover-check.sh    # pull, push and edit against the real sync service on loopback
 target/release/omacatch        # wakes or starts the resident app
 ```
