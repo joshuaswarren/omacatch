@@ -78,7 +78,7 @@ class NoteList(Gtk.Box):
 
 class MainWindow(Gtk.ApplicationWindow):
     def __init__(self, app, store: Store):
-        super().__init__(application=app, title="Omaspool")
+        super().__init__(application=app, title="Omacatch")
         self.set_default_size(DEFAULT_W, DEFAULT_H)
         self.set_size_request(MIN_W, MIN_H)
         self.store = store

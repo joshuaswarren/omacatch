@@ -24,7 +24,7 @@ def test_scan_detects_fragment(tmp_path):
     hits = check_brand.scan([bad], frags)
     assert len(hits) == 1
     clean = tmp_path / "ok.txt"
-    clean.write_text("omaspool spools notes durably")
+    clean.write_text("omacatch spools notes durably")
     assert check_brand.scan([clean], frags) == []
 
 

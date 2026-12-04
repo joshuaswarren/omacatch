@@ -1,4 +1,4 @@
-from omaspool.store import ARCHIVE, INBOX, TRASH, Store
+from omacatch.store import ARCHIVE, INBOX, TRASH, Store
 
 
 def test_create_and_save_roundtrip(tmp_path):

@@ -1,4 +1,4 @@
-"""Omaspool persistence layer.
+"""Omacatch persistence layer.
 
 The contract: every keystroke is committed before the editor is allowed to
 care. SQLite in WAL mode with synchronous=FULL; one transaction per change.

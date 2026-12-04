@@ -1,4 +1,4 @@
-"""Omarchy theme loading for Omaspool.
+"""Omarchy theme loading for Omacatch.
 
 Reads the canonical Omarchy theme file and turns its color tokens into GTK CSS
 `@define-color` rules. The parser here is pure Python (tomllib) and testable
@@ -40,7 +40,7 @@ entry > placeholder { color: @muted; }
 
 
 def theme_path() -> Path:
-    env = os.environ.get("OMASPOOL_THEME_FILE")
+    env = os.environ.get("OMACATCH_THEME_FILE")
     if env:
         return Path(env).expanduser()
     if STATE_THEME.exists():

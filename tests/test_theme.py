@@ -1,4 +1,4 @@
-from omaspool import theme
+from omacatch import theme
 
 FIXTURE = """
 mode = "dark"
@@ -40,6 +40,6 @@ def test_is_dark(tmp_path):
 def test_theme_path_env_override(tmp_path, monkeypatch):
     p = tmp_path / "colors.toml"
     p.write_text(FIXTURE)
-    monkeypatch.setenv("OMASPOOL_THEME_FILE", str(p))
+    monkeypatch.setenv("OMACATCH_THEME_FILE", str(p))
     assert theme.theme_path() == p
     assert theme.load_colors()["accent"] == "#83a598"

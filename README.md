@@ -1,4 +1,4 @@
-# Omaspool
+# Omacatch
 
 An instant-capture notepad for Omarchy. Every keystroke you type is committed
 to disk before you can lose it. Kill the process, pull the power, reboot the
@@ -6,7 +6,7 @@ kernel mid-sentence: nothing is lost. That guarantee is the product; everything
 else is convenience.
 
 I built it because quick capture tools treat the buffer as volatile and save on
-close. Omaspool inverts that: the SQLite database in WAL mode with
+close. Omacatch inverts that: the SQLite database in WAL mode with
 `synchronous=FULL` is the buffer. There is no save button and no debounce.
 
 ## What it does
@@ -31,14 +31,14 @@ Or build the package:
 
 ```sh
 makepkg -f
-sudo pacman -U omaspool-*.pkg.tar.zst
+sudo pacman -U omacatch-*.pkg.tar.zst
 ```
 
 Then source the key bindings from your Hyprland config:
 
 ```ini
-source = /usr/share/omaspool/hypr/omaspool-bind.conf
-source = /usr/share/omaspool/hypr/omaspool-float.conf
+source = /usr/share/omacatch/hypr/omacatch-bind.conf
+source = /usr/share/omacatch/hypr/omacatch-float.conf
 ```
 
 ## Keys
@@ -63,12 +63,12 @@ upstream bindings); the snippets install opt-in and touch nothing else.
 ## CLI
 
 ```sh
-omaspool add -              # note from stdin
-omaspool add --from-clipboard
-omaspool list --folder inbox
-omaspool search "query"
-omaspool capture            # open the capture window
-omaspool open               # open the main window
+omacatch add -              # note from stdin
+omacatch add --from-clipboard
+omacatch list --folder inbox
+omacatch search "query"
+omacatch capture            # open the capture window
+omacatch open               # open the main window
 ```
 
 ## The persistence contract

@@ -1,10 +1,10 @@
 import io
 
-from omaspool import cli
+from omacatch import cli
 
 
 def test_add_list_search(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("OMASPOOL_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("OMACATCH_STATE_DIR", str(tmp_path))
     monkeypatch.setattr("sys.stdin", io.StringIO("a note about foxes\n"))
     assert cli.main(["add", "-", "--tags", "work"]) == 0
 
@@ -19,8 +19,8 @@ def test_add_list_search(tmp_path, monkeypatch, capsys):
     assert capsys.readouterr().out == ""
 
     # the tag path: list only notes with the tag
-    from omaspool.paths import db_path
-    from omaspool.store import Store
+    from omacatch.paths import db_path
+    from omacatch.store import Store
 
     store = Store(db_path())
     store.create_note("untagged squirrel")

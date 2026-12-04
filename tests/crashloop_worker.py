@@ -12,7 +12,7 @@ a clean exit on purpose.
 db, start, count = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-from omaspool.store import Store
+from omacatch.store import Store
 
 store = Store(db)
 note_id = store.list_notes()[0]["id"]

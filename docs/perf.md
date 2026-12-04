@@ -4,7 +4,7 @@ The contract: one transaction per keystroke, SQLite WAL, `synchronous=FULL`,
 fsync before the editor signal returns. `tools/bench_commit.py` is the gate
 (CI fails above p99 2 ms).
 
-Measured 2026-12-04, omaspool dev host (Python 3.12, SQLite 3.4x, 2000
+Measured 2026-12-04, omacatch dev host (Python 3.12, SQLite 3.4x, 2000
 growing-content keystrokes):
 
 | Metric | Value |

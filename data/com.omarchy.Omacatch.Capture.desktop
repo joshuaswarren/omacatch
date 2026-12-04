@@ -1,11 +1,11 @@
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=Omaspool Capture
+Name=Omacatch Capture
 Comment=Floating quick-capture window
-Exec=omaspool capture
-Icon=com.omarchy.Omaspool
+Exec=omacatch capture
+Icon=com.omarchy.Omacatch
 Terminal=false
 NoDisplay=true
 StartupNotify=true
-StartupWMClass=com.omarchy.Omaspool.Capture
+StartupWMClass=com.omarchy.Omacatch.Capture

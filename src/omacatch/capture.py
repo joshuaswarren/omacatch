@@ -24,7 +24,7 @@ class CaptureWindow(Gtk.ApplicationWindow):
     """
 
     def __init__(self, app, store: Store):
-        super().__init__(application=app, title="Omaspool Capture")
+        super().__init__(application=app, title="Omacatch Capture")
         self.set_default_size(DEFAULT_W, DEFAULT_H)
         self.store = store
         self.note_id: str | None = None

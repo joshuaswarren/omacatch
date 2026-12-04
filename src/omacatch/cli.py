@@ -1,4 +1,4 @@
-"""omaspool CLI: add/list/search/open/capture without touching the mouse."""
+"""omacatch CLI: add/list/search/open/capture without touching the mouse."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from .store import INBOX, Store
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="omaspool",
+    ap = argparse.ArgumentParser(prog="omacatch",
                                  description="instant capture with durable notes")
     sub = ap.add_subparsers(dest="cmd", required=True)
 

@@ -16,7 +16,7 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from omaspool.store import Store
+from omacatch.store import Store
 
 BUDGET_MS = 2.0
 KEYSTROKES = 2000

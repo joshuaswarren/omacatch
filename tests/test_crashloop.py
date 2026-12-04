@@ -11,14 +11,14 @@ import subprocess
 import sys
 from pathlib import Path
 
-from omaspool.store import Store
+from omacatch.store import Store
 
 TOTAL = 10_000
 BATCH = 100
 
 
 def test_crash_loop_zero_dropped_characters(tmp_path: Path) -> None:
-    db = tmp_path / "omaspool.db"
+    db = tmp_path / "omacatch.db"
     worker = Path(__file__).parent / "crashloop_worker.py"
     store = Store(db)
     note_id = store.create_note("x")
