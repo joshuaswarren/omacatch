@@ -49,17 +49,15 @@ class CaptureWindow(Gtk.ApplicationWindow):
         theme.ThemeWatcher(css, lambda: None)
         view.grab_focus()
 
-    def _on_key(self, _, keyval, __, ___, ____):
+    def _on_key(self, _controller, keyval, _keycode, state):
         name = Gdk.keyval_name(keyval)
         if name == "Escape":
             self._close_note()
             return True
-        if name in ("Return", "KP_Enter"):
-            seat = self.get_display().get_default_seat()
-            state = seat.get_keyboard().get_modifier_state()
-            if state & Gdk.ModifierType.CONTROL_MASK:
-                self._close_note(snapshot=True)
-                return True
+        if (name in ("Return", "KP_Enter")
+                and state & Gdk.ModifierType.CONTROL_MASK):
+            self._close_note(snapshot=True)
+            return True
         return False
 
     def _on_changed(self, _buffer: Gtk.TextBuffer) -> None:
