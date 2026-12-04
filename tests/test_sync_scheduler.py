@@ -175,3 +175,17 @@ def test_merge_is_deferred_to_the_main_loop(tmp_path, live):
     assert glib.idle, "merge must be deferred to the main loop"
     glib.run_idle()
     sched.stop()
+
+
+def test_stop_cancels_timers_and_ignores_ticks(tmp_path, live):
+    store = Store(tmp_path / "local.db")
+    glib = FakeGLib()
+    sched = SyncScheduler(store, live, lambda _s: None, glib=glib,
+                          push_debounce_ms=5, pull_interval_ms=10 ** 6)
+    assert len(glib.timeouts) == 1  # the pull tick
+    sched.note_saved()
+    assert len(glib.timeouts) == 2  # the armed push debounce
+    sched.stop()
+    assert glib.timeouts == []      # both cancelled
+    assert sched._dirty is False
+    assert sched._pull_tick() is False  # ticks are ignored after stop

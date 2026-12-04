@@ -45,3 +45,14 @@ def test_untyped_content():
 def test_timeout_choices_cover_the_reference_set():
     labels = [label for label, _ in launch.TIMEOUT_CHOICES]
     assert labels == ["0s", "30s", "60s", "5m", "15m", "1h", "Never"]
+
+
+def test_never_sentinel_round_trips_through_config(tmp_path, monkeypatch):
+    from omacatch import paths
+
+    monkeypatch.setenv("OMACATCH_CONFIG_DIR", str(tmp_path))
+    paths.save_config({"ui": {"new_note_after_seconds": -1}})
+    stored = paths.load_config()["ui"]["new_note_after_seconds"]
+    assert launch.timeout_from_config(stored) is None  # explicit Never
+    # an absent key stays the default 60s
+    assert launch.timeout_from_config(None) == launch.DEFAULT_TIMEOUT
