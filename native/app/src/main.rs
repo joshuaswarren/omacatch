@@ -1,0 +1,395 @@
+//! `omacatch-app`: the resident GTK4 + libadwaita window.
+//!
+//! One instance per user (an advisory lock in `$XDG_RUNTIME_DIR/omacatch`). It listens on a unix
+//! socket for the launcher's `show`; closing the window hides it and the process stays, so a
+//! wake is a present, not a start. The editor never touches the disk: each buffer change is a
+//! splice sent to the store thread, which journals and fsyncs it.
+
+mod theme;
+
+use std::cell::{Cell, RefCell};
+use std::fs::File;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use adw::prelude::*;
+use gtk::{gio, glib};
+use omacatch_core::config;
+use omacatch_core::engine::Engine;
+use omacatch_core::launch::{self, Timeout};
+use omacatch_core::model::{Note, Op, now};
+use omacatch_core::{net, sync};
+
+const APP_ID: &str = "com.omarchy.Omacatch";
+
+thread_local! {
+    static TRACE: Option<Instant> = std::env::var_os("OMACATCH_TRACE").map(|_| Instant::now());
+}
+
+/// `OMACATCH_TRACE=1`: print each startup stage's offset from process start.
+fn trace(stage: &str) {
+    TRACE.with(|t| {
+        if let Some(t) = t {
+            eprintln!("trace {stage} {:.2} ms", t.elapsed().as_secs_f64() * 1e3);
+        }
+    });
+}
+
+struct Ui {
+    window: adw::ApplicationWindow,
+    view: gtk::TextView,
+    buffer: gtk::TextBuffer,
+    chars: gtk::Label,
+    engine: Arc<Engine>,
+    note: RefCell<Option<String>>,
+    /// Set while the buffer is filled programmatically, so that fill is not journaled.
+    loading: Cell<bool>,
+    timeout: Cell<Timeout>,
+    _syncer: Option<net::Syncer>,
+    _theme: (gtk::CssProvider, Vec<gio::FileMonitor>),
+}
+
+fn main() -> glib::ExitCode {
+    let started = Instant::now();
+    trace("main");
+    let t0: Option<u128> = std::env::var("OMACATCH_T0").ok().and_then(|v| v.parse().ok());
+    let rt = config::runtime_dir();
+    let _ = std::fs::create_dir_all(&rt);
+
+    // one resident instance; a second start just wakes it
+    let lock = File::options().create(true).truncate(false).write(true).open(rt.join("lock")).expect("lock file");
+    if lock.try_lock().is_err() {
+        if let Ok(mut s) = UnixStream::connect(config::socket_path()) {
+            let _ = writeln!(s, "show {} 0", config::stamp_ns());
+        }
+        return glib::ExitCode::SUCCESS;
+    }
+
+    // the store loads while GTK starts
+    let opener = std::thread::spawn(|| Engine::open(&config::store_dir()));
+    let _ = std::fs::remove_file(config::socket_path());
+    let listener = UnixListener::bind(config::socket_path()).expect("bind the wake socket");
+
+    let app = adw::Application::builder().application_id(APP_ID).flags(gio::ApplicationFlags::NON_UNIQUE).build();
+    let state: Rc<RefCell<Option<Rc<Ui>>>> = Rc::default();
+    let opener = RefCell::new(Some(opener));
+    let listener = RefCell::new(Some(listener));
+    let hold = RefCell::new(None);
+    let st = state.clone();
+    app.connect_startup(|_| trace("gtk_startup_done"));
+    app.connect_activate(move |app| {
+        trace("activate");
+        if let Some(ui) = st.borrow().clone() {
+            reactivate(&ui, None);
+            return;
+        }
+        *hold.borrow_mut() = Some(app.hold());
+        let engine = match opener.borrow_mut().take().expect("opened once").join() {
+            Ok(Ok(e)) => Arc::new(e),
+            Ok(Err(e)) => panic!("omacatch: cannot open the note store: {e}"),
+            Err(_) => panic!("omacatch: the store thread failed to start"),
+        };
+        trace("store_joined");
+        let ui = build(app, engine);
+        trace("window_built");
+        *st.borrow_mut() = Some(ui.clone());
+        if let Some(l) = listener.borrow_mut().take() {
+            listen(&ui, l);
+        }
+        let bench_exit = std::env::var_os("OMACATCH_BENCH_EXIT").is_some();
+        let ui2 = ui.clone();
+        reactivate(&ui, None);
+        after_next_paint(&ui.window, move || {
+            let main_ms = started.elapsed().as_secs_f64() * 1e3;
+            let exec_ms = t0.map(|t| (config::stamp_ns().saturating_sub(t)) as f64 / 1e6);
+            if bench_exit {
+                println!("cold_main_to_painted {main_ms:.2} ms");
+                if let Some(ms) = exec_ms {
+                    println!("cold_exec_to_painted {ms:.2} ms");
+                }
+                std::process::exit(0);
+            }
+            let _ = ui2;
+        });
+    });
+    trace("run");
+    app.run_with_args::<&str>(&[])
+}
+
+fn build(app: &adw::Application, engine: Arc<Engine>) -> Rc<Ui> {
+    let cfg = config::load();
+    let ui_cfg = cfg.get("ui").and_then(|v| v.as_object()).cloned().unwrap_or_default();
+
+    let buffer = gtk::TextBuffer::new(None);
+    let view = gtk::TextView::builder()
+        .buffer(&buffer)
+        .wrap_mode(gtk::WrapMode::WordChar)
+        .top_margin(24)
+        .bottom_margin(24)
+        .left_margin(8)
+        .right_margin(8)
+        .editable(false)
+        .css_classes(["editor"])
+        .build();
+    let scroller = gtk::ScrolledWindow::builder().child(&view).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
+    let width = ui_cfg.get("column_width").and_then(|v| v.as_i64()).unwrap_or(740).clamp(360, 1600) as i32;
+    let column = adw::Clamp::builder().maximum_size(width).child(&scroller).css_classes(["text-column"]).build();
+
+    let chars = gtk::Label::builder().label("0 chars").xalign(0.0).hexpand(true).build();
+    let sync_state = gtk::Label::builder().label("").xalign(1.0).build();
+    let status = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).css_classes(["statusbar"]).build();
+    status.append(&chars);
+    status.append(&sync_state);
+
+    let header = adw::HeaderBar::builder().title_widget(&adw::WindowTitle::new("Omacatch", "")).build();
+    let new_btn = gtk::Button::builder().icon_name("document-new-symbolic").tooltip_text("New note (Ctrl+N)").build();
+    header.pack_start(&new_btn);
+
+    let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["main"]).build();
+    root.append(&header);
+    root.append(&column);
+    root.append(&status);
+
+    let window = adw::ApplicationWindow::builder().application(app).title("Omacatch").default_width(1000).default_height(700).content(&root).build();
+    let theme = theme::install(&gtk::prelude::WidgetExt::display(&window), ui_cfg.clone());
+
+    let (sync_tx, sync_rx) = async_channel::unbounded::<net::Event>();
+    let syncer = config::sync_config(&cfg).map(|sc| {
+        net::Syncer::start(engine.clone(), sc, move |ev| {
+            let _ = sync_tx.send_blocking(ev);
+        })
+    });
+
+    let ui = Rc::new(Ui {
+        window,
+        view,
+        buffer,
+        chars,
+        engine,
+        note: RefCell::new(None),
+        loading: Cell::new(false),
+        timeout: Cell::new(launch::timeout_from_config(ui_cfg.get("new_note_after_seconds"))),
+        _syncer: syncer,
+        _theme: theme,
+    });
+    wire(&ui, &new_btn);
+    let u = ui.clone();
+    glib::spawn_future_local(async move {
+        while let Ok(ev) = sync_rx.recv().await {
+            sync_state.set_label(match &ev {
+                net::Event::Synced(s) if s.conflicted > 0 => "synced, conflict kept as a copy",
+                net::Event::Synced(_) | net::Event::Unchanged => "synced",
+                net::Event::Offline(_) => "cannot reach sync service",
+            });
+            if let net::Event::Synced(s) = ev
+                && s.open_changed
+            {
+                adopt_incoming(&u);
+            }
+        }
+    });
+    ui
+}
+
+fn wire(ui: &Rc<Ui>, new_btn: &gtk::Button) {
+    // every buffer change is one splice, journaled off this thread
+    let u = ui.clone();
+    ui.buffer.connect_insert_text(move |_, at, text| {
+        if let (false, Some(id)) = (u.loading.get(), u.note.borrow().clone()) {
+            u.engine.op(Op::Splice { id, at: now(), pos: at.offset() as u32, del: 0, text: text.to_string() });
+        }
+    });
+    let u = ui.clone();
+    ui.buffer.connect_delete_range(move |_, start, end| {
+        if let (false, Some(id)) = (u.loading.get(), u.note.borrow().clone()) {
+            let (a, b) = (start.offset().min(end.offset()), start.offset().max(end.offset()));
+            u.engine.op(Op::Splice { id, at: now(), pos: a as u32, del: (b - a) as u32, text: String::new() });
+        }
+    });
+    let u = ui.clone();
+    ui.buffer.connect_changed(move |b| u.chars.set_label(&format!("{} chars", b.char_count())));
+
+    let u = ui.clone();
+    ui.window.connect_close_request(move |w| {
+        w.set_visible(false);
+        u.engine.exec(|c| {
+            c.purge_untyped(None);
+        });
+        glib::Propagation::Stop
+    });
+
+    let u = ui.clone();
+    new_btn.connect_clicked(move |_| open_launched(&u, Some(0), None));
+
+    let keys = gtk::EventControllerKey::new();
+    let u = ui.clone();
+    keys.connect_key_pressed(move |_, key, _, mods| {
+        let ctrl = mods.contains(gtk::gdk::ModifierType::CONTROL_MASK);
+        match key {
+            gtk::gdk::Key::Escape => {
+                u.window.close();
+                glib::Propagation::Stop
+            }
+            gtk::gdk::Key::n if ctrl => {
+                open_launched(&u, Some(0), None);
+                glib::Propagation::Stop
+            }
+            gtk::gdk::Key::q if ctrl => {
+                u.engine.flush();
+                std::process::exit(0);
+            }
+            _ => glib::Propagation::Proceed,
+        }
+    });
+    ui.window.add_controller(keys);
+}
+
+/// Launch-to-type: show the window now, then put the note the store picks into it.
+fn reactivate(ui: &Rc<Ui>, reply: Option<(UnixStream, u128)>) {
+    let handled = Instant::now();
+    ui.window.present();
+    let presented = handled.elapsed();
+    ui.view.grab_focus();
+    open_launched(ui, ui.timeout.get(), reply.map(|(s, t0)| (s, t0, handled, presented)));
+}
+
+type Reply = (UnixStream, u128, Instant, Duration);
+
+/// Remote text arrived for the note on screen: put it in the buffer first, then let the store
+/// apply it, so every edit the store receives was made against text the editor showed. If the
+/// buffer holds text the store had not seen at merge time (or both sides edited), that text is
+/// kept as a conflict copy.
+fn adopt_incoming(ui: &Rc<Ui>) {
+    let (tx, rx) = async_channel::bounded(1);
+    ui.engine.exec(move |c| {
+        let _ = tx.send_blocking(c.incoming.take());
+    });
+    let u = ui.clone();
+    glib::spawn_future_local(async move {
+        let Ok(Some(inc)) = rx.recv().await else { return };
+        if u.note.borrow().as_deref() != Some(inc.id.as_str()) {
+            return; // the editor moved to another note; the next pull merges it normally
+        }
+        let (start, end) = u.buffer.bounds();
+        let text = u.buffer.text(&start, &end, true).to_string();
+        let keep = (inc.conflict || text != inc.local_at_merge).then_some(text);
+        let cursor = u.buffer.cursor_position();
+        u.loading.set(true);
+        u.buffer.set_text(&inc.content);
+        u.loading.set(false);
+        u.buffer.place_cursor(&u.buffer.iter_at_offset(cursor.min(u.buffer.char_count())));
+        u.engine.exec(move |c| sync::adopt(c, &inc, keep));
+    });
+}
+
+fn open_launched(ui: &Rc<Ui>, timeout: Timeout, reply: Option<Reply>) {
+    let (tx, rx) = async_channel::bounded::<Note>(1);
+    ui.engine.exec(move |c| {
+        let note = c.launch(timeout);
+        c.open = Some(note.id.clone());
+        let _ = tx.send_blocking(note);
+    });
+    let u = ui.clone();
+    glib::spawn_future_local(async move {
+        let Ok(note) = rx.recv().await else { return };
+        let same = u.note.borrow().as_deref() == Some(note.id.as_str());
+        if !same {
+            u.loading.set(true);
+            u.buffer.set_text(&note.content);
+            u.loading.set(false);
+            *u.note.borrow_mut() = Some(note.id);
+        }
+        u.view.set_editable(true);
+        u.buffer.place_cursor(&u.buffer.end_iter());
+        u.view.grab_focus();
+        if let Some((mut stream, t0, handled, presented)) = reply {
+            let note_ready = handled.elapsed();
+            u.window.queue_draw();
+            after_next_paint(&u.window, move || {
+                let us = config::stamp_ns().saturating_sub(t0) as f64 / 1e3;
+                let queued = us - handled.elapsed().as_secs_f64() * 1e6;
+                let _ = writeln!(
+                    stream,
+                    "painted {us:.0} us after the request: socket+queue {queued:.0}, present() {:.0}, note ready {:.0}, to painted {:.0} us",
+                    presented.as_secs_f64() * 1e6,
+                    note_ready.as_secs_f64() * 1e6,
+                    handled.elapsed().as_secs_f64() * 1e6,
+                );
+            });
+        }
+    });
+}
+
+/// The launcher's requests (`show <unix-ns> <wait>`), accepted on a small thread and handed to
+/// the main loop.
+fn listen(ui: &Rc<Ui>, listener: UnixListener) {
+    let (tx, rx) = async_channel::unbounded::<(UnixStream, u128, bool, bool)>();
+    std::thread::Builder::new()
+        .name("omacatch-wake".into())
+        .spawn(move || {
+            let _ = listener.set_nonblocking(false);
+            for stream in listener.incoming().flatten() {
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
+                let mut line = String::new();
+                let _ = BufReader::new(&stream).read_line(&mut line);
+                let mut parts = line.split_whitespace();
+                match parts.next() {
+                    Some("show") => {
+                        let t0 = parts.next().and_then(|v| v.parse().ok()).unwrap_or_else(config::stamp_ns);
+                        let wait = parts.next() == Some("1");
+                        let _ = tx.send_blocking((stream, t0, wait, true));
+                    }
+                    Some("hide") => {
+                        let _ = tx.send_blocking((stream, 0, false, false));
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .expect("spawn the wake thread");
+    let u = ui.clone();
+    glib::spawn_future_local(async move {
+        while let Ok((stream, t0, wait, show)) = rx.recv().await {
+            if show {
+                reactivate(&u, wait.then_some((stream, t0)));
+            } else {
+                u.window.close();
+            }
+        }
+    });
+}
+
+/// Run `f` once, right after the window's next painted frame.
+fn after_next_paint(window: &adw::ApplicationWindow, f: impl FnOnce() + 'static) {
+    let f = Rc::new(RefCell::new(Some(f)));
+    let hook = move |clock: &gtk::gdk::FrameClock| {
+        let handler: Rc<RefCell<Option<glib::SignalHandlerId>>> = Rc::default();
+        let h = handler.clone();
+        let f = f.clone();
+        let id = clock.connect_after_paint(move |clock| {
+            if let Some(f) = f.borrow_mut().take() {
+                f();
+            }
+            if let Some(id) = h.borrow_mut().take() {
+                clock.disconnect(id);
+            }
+        });
+        *handler.borrow_mut() = Some(id);
+    };
+    match window.frame_clock() {
+        Some(clock) => hook(&clock),
+        None => {
+            let once = Rc::new(Cell::new(false));
+            window.connect_map(move |w| {
+                if !once.replace(true)
+                    && let Some(clock) = w.frame_clock()
+                {
+                    hook(&clock);
+                }
+            });
+        }
+    }
+}

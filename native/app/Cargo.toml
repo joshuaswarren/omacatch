@@ -1,0 +1,22 @@
+[package]
+name = "omacatch"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Omacatch for Omarchy: a resident GTK4 and libadwaita capture window, and its launcher."
+
+[[bin]]
+name = "omacatch"
+path = "src/launcher.rs"
+
+[[bin]]
+name = "omacatch-app"
+path = "src/main.rs"
+
+[dependencies]
+omacatch-core = { path = "../core" }
+gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
+adw = { package = "libadwaita", version = "0.9", features = ["v1_6"] }
+async-channel = "2"
+serde_json.workspace = true
