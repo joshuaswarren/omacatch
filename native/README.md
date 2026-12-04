@@ -96,6 +96,32 @@ file). File monitors re-apply the CSS the moment the theme changes, and `mode` s
 libadwaita between dark and light. Font family, size, line height and column width come from
 `config.json`'s `ui` section.
 
+## Native install and cutover
+
+`tools/install-native.sh` builds `native/` in release mode and installs a user-local native
+layout:
+
+- `~/.local/lib/omacatch/omacatch` and `omacatch-app` are the real binaries.
+- `~/.local/bin/omacatch` is a symlink to the launcher; the Python launcher is kept as
+  `omacatch-python` when one was installed.
+- `~/.config/systemd/user/omacatch-native.service` runs `omacatch-app` on
+  `graphical-session.target` with the Wayland environment it needs.
+- `~/.config/hypr/omacatch-native.conf` binds `SUPER+CTRL+N` and `SUPER+CTRL+P` to the native
+  launcher and assigns the resident window to `special:omacatch` for the R2 parked wake.
+- Python-era user units, D-Bus activation files, desktop entries and generated Hypr snippets
+  are moved to `*.python-bak`, then replaced so no stale `gapplication` path remains active.
+
+Run:
+
+```sh
+tools/install-native.sh
+```
+
+Use `--no-start` to install without enabling `omacatch-native.service`, `--skip-build --from
+DIR` to install already-built binaries, or `--dry-run` to inspect the cutover. For a pacman
+package use `packaging/PKGBUILD.native`; it builds only the Rust workspace, installs the same
+binary/service/Hyprland layout under `/usr`, and conflicts with the Python package.
+
 ## Numbers (jw16: M1 Max, Arch Linux ARM, GTK 4.24.2, libadwaita 1.10, Hyprland; 2026-12-04)
 
 Engine: `TMPDIR=$HOME/scratch/omacatch-bench target/release/omacatch-bench 10000 2000`, run on a
