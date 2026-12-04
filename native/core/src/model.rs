@@ -216,6 +216,11 @@ fn byte_at(s: &str, chars: usize) -> usize {
     s.char_indices().nth(chars).map_or(s.len(), |(b, _)| b)
 }
 
+/// Tag-entry text to tag names: comma-separated, trimmed, empties dropped.
+pub fn tag_names(input: &str) -> Vec<String> {
+    input.split(',').map(str::trim).filter(|t| !t.is_empty()).map(String::from).collect()
+}
+
 pub fn now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
@@ -260,5 +265,11 @@ mod tests {
         st.apply(&Op::Delete { id: "a".into() });
         assert_eq!(st.apply(&Op::Create { id: "b".into(), at: 2.0, folder: Folder::Inbox }), Some(1));
         assert!(st.get("a").is_none());
+    }
+
+    #[test]
+    fn tag_input_splits_on_commas_and_trims() {
+        assert_eq!(tag_names(" work, home ,,  "), ["work", "home"]);
+        assert!(tag_names(" , ").is_empty());
     }
 }

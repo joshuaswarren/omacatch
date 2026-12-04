@@ -25,6 +25,13 @@ pub fn score(query: &str, candidate: &str) -> Option<f64> {
     (qi == q.len()).then(|| total - ((s.len() + 1) as f64).ln() / 4.0)
 }
 
+/// Items whose label matches `query`, best first (ties keep the given order).
+pub fn rank<T>(query: &str, items: Vec<(T, String)>) -> Vec<T> {
+    let mut scored: Vec<(f64, T)> = items.into_iter().filter_map(|(t, label)| score(query, &label).map(|s| (s, t))).collect();
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    scored.into_iter().map(|(_, t)| t).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -38,5 +45,12 @@ mod tests {
         assert!(start > scattered);
         assert!(score("gl", "grocery list").unwrap() > score("gl", "glacial").unwrap() - 10.0);
         assert!(score("gro", "Groceries").unwrap() > score("gro", "groceries for the whole long week").unwrap());
+    }
+
+    #[test]
+    fn rank_drops_non_matches_and_orders_best_first() {
+        let items = vec![(1, "extra".to_string()), (2, "Trash".to_string()), (3, "New note".to_string())];
+        assert_eq!(rank("tra", items.clone()), [2, 1], "word start beats mid-word");
+        assert_eq!(rank("", items), [1, 2, 3], "an empty query keeps the given order");
     }
 }
