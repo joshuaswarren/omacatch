@@ -21,3 +21,15 @@ def load_config() -> dict:
     if not p.exists():
         return {}
     return json.loads(p.read_text())
+
+
+def sync_config() -> dict | None:
+    """The live-sync section of the config; None disables background sync.
+
+    {"sync": {"url": "http://comms-broker:8791",
+              "token_file": "~/.config/omacatch/sync-token"}}
+    """
+    cfg = load_config().get("sync") or {}
+    if cfg.get("url") and cfg.get("token_file"):
+        return cfg
+    return None

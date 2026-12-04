@@ -86,6 +86,86 @@ class TagBar(Gtk.Box):
             self.redraw()
 
 
+class SyncScheduler:
+    """Live tailnet sync: push debounced 2 s after a local save, pull every
+    5 s. Network runs on a worker thread; the store merge is dispatched back
+    to the GTK main loop (SQLite connections are main-thread only here).
+    Offline: the failure is noted and retried on the next cycle; the local
+    store and the per-keystroke persistence guarantee are unaffected."""
+
+    PUSH_DEBOUNCE_MS = 2000
+    PULL_INTERVAL_MS = 5000
+
+    def __init__(self, store, cfg, window):
+        self.store = store
+        self.cfg = cfg
+        self.window = window
+        self._push_source = None
+        self._worker = None
+        from gi.repository import GLib
+
+        self._glib = GLib
+        GLib.timeout_add(self.PULL_INTERVAL_MS, self._pull_tick)
+
+    def note_saved(self) -> None:
+        if self._push_source is not None:
+            self._glib.source_remove(self._push_source)
+        self._push_source = self._glib.timeout_add(self.PUSH_DEBOUNCE_MS,
+                                                   self._do_push)
+
+    def _pull_tick(self) -> bool:
+        self._start("pull")
+        return True  # keep the interval
+
+    def _do_push(self) -> bool:
+        self._push_source = None
+        self._start("push")
+        return False
+
+    def _start(self, what: str) -> None:
+        import threading
+
+        if self._worker is not None and self._worker.is_alive():
+            return  # one flight at a time; the next tick catches up
+        from gi.repository import GLib
+
+        from . import sync_client
+
+        # Store lives on the main thread (sqlite check_same_thread): export
+        # HERE, run ONLY pure HTTP on the worker, merge back on the main loop.
+        local_bundle = self.store.export_bundle()
+
+        def work():
+            try:
+                if what == "push":
+                    bundle = sync_client.post_bundle(self.cfg, local_bundle)
+                else:
+                    bundle = sync_client.get_bundle(self.cfg)
+                GLib.idle_add(self._apply, None, bundle, what)
+            except Exception as e:  # unreachable service is normal, never fatal
+                GLib.idle_add(self._apply, e, None, what)
+
+        self._worker = threading.Thread(target=work, daemon=True)
+        self._worker.start()
+
+    def _apply(self, error, bundle, what: str) -> bool:
+        self._worker = None
+        from . import sync as syncmod
+
+        if error is not None:
+            self.window.note(f"sync: {error}")
+            return False
+        summary = syncmod.merge_into(self.store, bundle)
+        if summary.get("created") or summary.get("updated") or summary.get("conflicted"):
+            self.list.reload(self.list.search.get_text())
+            if self.current_note_id:
+                self.open_note(self.current_note_id)
+        conflicted = summary.get("conflicted")
+        if conflicted:
+            self.window.note(f"sync: {conflicted} conflict copies arrived")
+        return False  # one-shot idle callback
+
+
 class MainWindow(Gtk.ApplicationWindow):
     def __init__(self, app, store: Store):
         super().__init__(application=app, title="Omacatch")
@@ -142,6 +222,19 @@ class MainWindow(Gtk.ApplicationWindow):
         theme.ThemeWatcher(css, lambda: None)
         self.reload_actions()
         self.reload_workspaces()
+        self.sync = None
+        self._notes = []
+        from .paths import sync_config
+
+        cfg = sync_config()
+        if cfg:
+            self.sync = SyncScheduler(store, cfg, self)
+            self.editor.on_save = self.sync.note_saved
+
+    def note(self, message: str) -> None:
+        """A status line for transient sync/other notices (statusbar later)."""
+        self._notes.append(message)
+        del self._notes[:-20]
 
     # -- data refresh ----------------------------------------------------
 
