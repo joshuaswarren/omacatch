@@ -140,3 +140,13 @@ def test_worker_thread_never_touches_store(tmp_path, live):
     # every recorded Store touch happened on the main thread
     assert touched and all(tid == main_tid for _, tid in touched)
     assert any(name == "export_bundle" for name, _ in touched)
+
+
+def test_token_path_expands_user_and_vars(tmp_path, monkeypatch):
+    import os
+
+    monkeypatch.setenv("OMACATCH_TEST_TOKENS", str(tmp_path))
+    token_file = tmp_path / "sync-token"
+    token_file.write_text("tok-abc\n")
+    assert sync_client._load_token(str(token_file)) == "tok-abc"
+    assert sync_client._load_token("$OMACATCH_TEST_TOKENS/sync-token") == "tok-abc"

@@ -1,169 +1,39 @@
-"""The main window: list + editor, tags, workspaces, history, preview, actions.
+"""The main window: centered writing column, drawers, header bar, status bar.
 
-Keyboard contract: j/k navigate, Enter open, Esc clear selection, / focus
-search, Ctrl+N new, Ctrl+P preview toggle, Ctrl+H history, Ctrl+S save the
-current filter as a workspace, Ctrl+1..9 apply the Nth workspace,
-Ctrl+Enter run the selected action on the open note, f flag, e archive,
-Delete trash.
+Layout: flat Adw.HeaderBar on top; the middle is [left note-list drawer |
+centered writing column (TagPillBar + scrolled editor + preview)] |
+[right action drawer]; a bottom status bar with live word/char counts,
+sync state, and the syntax badge.
+
+Keys: everything is Ctrl-modified (keys.resolve) and works from any focus —
+bare j/k/f/e/Delete never hijack typing. Ctrl+1 toggles the left drawer,
+Ctrl+2 the action drawer, Ctrl+Shift+F focus mode (chrome hidden),
+Ctrl+, settings. Launch-to-type: on present, the last active note reopens
+if touched within the configured timeout, else a fresh blank note; empty
+never-typed notes are cleaned up on switch/close/timeout.
 """
 
 from __future__ import annotations
+
+import time
 
 import gi
 
 gi.require_version("Gtk", "4.0")
 
-from gi.repository import Gdk, Gtk
+from gi.repository import Gdk, GLib, Gtk
 
+from . import keys, launch, theme
+from .actions import ActionRunner
 from .editor import Editor
 from .history import HistoryDialog
-from .paths import db_path
+from .paths import db_path, sync_config
 from .preview import PreviewPane
+from .sync_scheduler import SyncScheduler
 from .store import ARCHIVE, INBOX, Store, TRASH
-from .actions import ActionRunner
 
-DEFAULT_W, DEFAULT_H = 875, 600
+DEFAULT_W, DEFAULT_H = 1000, 700
 MIN_W, MIN_H = 360, 400
-
-
-class TagBar(Gtk.Box):
-    """Tag chips for the open note + an add-tag entry with completion."""
-
-    def __init__(self, store: Store, note_id_provider):
-        super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=6,
-                         margin_top=6, margin_bottom=6, margin_start=8,
-                         margin_end=8)
-        self.store = store
-        self.note_id_provider = note_id_provider
-        self.chips = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        entry = Gtk.Entry(placeholder_text="add tag…", hexpand=True)
-        completion = Gtk.EntryCompletion()
-        model = Gtk.ListStore(str)
-        completion.set_model(model)
-        completion.set_text_column(0)
-        entry.set_completion(completion)
-        entry.connect("activate", self._add_tag)
-        self._completion_model = model
-        self._entry = entry
-        self.append(self.chips)
-        self.append(entry)
-        self.refresh_tags_model()
-
-    def refresh_tags_model(self):
-        self._completion_model.clear()
-        for tag in self.store.all_tags():
-            self._completion_model.append([tag["name"]])
-
-    def set_note(self, note_id: str | None):
-        self.note_id = note_id
-        self.redraw()
-
-    def redraw(self):
-        child = self.chips.get_first_child()
-        while child:
-            nxt = child.get_next_sibling()
-            self.chips.remove(child)
-            child = nxt
-        if not self.note_id:
-            return
-        for name in self.store.note_tags(self.note_id):
-            chip = Gtk.Button(label=name)
-            chip.add_css_class("flat")
-            chip.connect("clicked", self._remove_tag, name)
-            self.chips.append(chip)
-
-    def _add_tag(self, entry):
-        name = entry.get_text().strip()
-        if name and self.note_id:
-            self.store.add_tag(self.note_id, name)
-            entry.set_text("")
-            self.redraw()
-            self.refresh_tags_model()
-
-    def _remove_tag(self, _btn, name):
-        if self.note_id:
-            self.store.remove_tag(self.note_id, name)
-            self.redraw()
-
-
-class SyncScheduler:
-    """Live tailnet sync: push debounced 2 s after a local save, pull every
-    5 s. Network runs on a worker thread; the store merge is dispatched back
-    to the GTK main loop (SQLite connections are main-thread only here).
-    Offline: the failure is noted and retried on the next cycle; the local
-    store and the per-keystroke persistence guarantee are unaffected."""
-
-    PUSH_DEBOUNCE_MS = 2000
-    PULL_INTERVAL_MS = 5000
-
-    def __init__(self, store, cfg, window):
-        self.store = store
-        self.cfg = cfg
-        self.window = window
-        self._push_source = None
-        self._worker = None
-        from gi.repository import GLib
-
-        self._glib = GLib
-        GLib.timeout_add(self.PULL_INTERVAL_MS, self._pull_tick)
-
-    def note_saved(self) -> None:
-        if self._push_source is not None:
-            self._glib.source_remove(self._push_source)
-        self._push_source = self._glib.timeout_add(self.PUSH_DEBOUNCE_MS,
-                                                   self._do_push)
-
-    def _pull_tick(self) -> bool:
-        self._start("pull")
-        return True  # keep the interval
-
-    def _do_push(self) -> bool:
-        self._push_source = None
-        self._start("push")
-        return False
-
-    def _start(self, what: str) -> None:
-        import threading
-
-        if self._worker is not None and self._worker.is_alive():
-            return  # one flight at a time; the next tick catches up
-        from gi.repository import GLib
-
-        from . import sync_client
-
-        # Store lives on the main thread (sqlite check_same_thread): export
-        # HERE, run ONLY pure HTTP on the worker, merge back on the main loop.
-        local_bundle = self.store.export_bundle()
-
-        def work():
-            try:
-                if what == "push":
-                    bundle = sync_client.post_bundle(self.cfg, local_bundle)
-                else:
-                    bundle = sync_client.get_bundle(self.cfg)
-                GLib.idle_add(self._apply, None, bundle, what)
-            except Exception as e:  # unreachable service is normal, never fatal
-                GLib.idle_add(self._apply, e, None, what)
-
-        self._worker = threading.Thread(target=work, daemon=True)
-        self._worker.start()
-
-    def _apply(self, error, bundle, what: str) -> bool:
-        self._worker = None
-        from . import sync as syncmod
-
-        if error is not None:
-            self.window.note(f"sync: {error}")
-            return False
-        summary = syncmod.merge_into(self.store, bundle)
-        if summary.get("created") or summary.get("updated") or summary.get("conflicted"):
-            self.list.reload(self.list.search.get_text())
-            if self.current_note_id:
-                self.open_note(self.current_note_id)
-        conflicted = summary.get("conflicted")
-        if conflicted:
-            self.window.note(f"sync: {conflicted} conflict copies arrived")
-        return False  # one-shot idle callback
 
 
 class MainWindow(Gtk.ApplicationWindow):
@@ -172,114 +42,307 @@ class MainWindow(Gtk.ApplicationWindow):
         self.set_default_size(DEFAULT_W, DEFAULT_H)
         self.set_size_request(MIN_W, MIN_H)
         self.store = store
-        self.workspace_names: list[str] = []
-        self.active_spec: dict = {}
+        self.cfg = self._load_cfg()
+        ui = self.cfg.get("ui") or {}
+        self.new_note_timeout = launch.timeout_from_config(
+            ui.get("new_note_after_seconds"))
+        self.current_note_id: str | None = None
 
+        # editor + preview column
         self.editor = Editor(store)
+        self.editor.on_save = self._on_editor_save
+        self.editor.on_counts = self._on_counts
         self.preview = PreviewPane()
         self.preview.set_visible(False)
         self.editor.preview = self.preview
 
-        self.tagbar = TagBar(store, lambda: self.editor.note_id)
-        editor_side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        editor_side.append(self.editor)
-        editor_side.append(self.preview)
-        editor_side.append(self.tagbar)
-
-        # action bar: pick an action, run it on the open note
-        self.action_model = Gtk.ListStore(str, str)  # name, id
-        self.action_combo = Gtk.ComboBox(model=self.action_model)
-        self.action_combo.set_entry_text_column(0)
-        run_btn = Gtk.Button(label="Run")
-        run_btn.connect("clicked", self._run_action)
-        self.action_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6,
-                                  margin_start=8, margin_end=8, margin_bottom=6)
-        self.action_bar.append(Gtk.Label(label="Action:"))
-        self.action_bar.append(self.action_combo)
-        self.action_bar.append(run_btn)
-
-        editor_side.append(self.action_bar)
-
+        # drawers + column
         self.list = NoteList(store, self.open_note)
-        pane = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
-        pane.set_start_child(self.list)
-        pane.set_end_child(editor_side)
-        pane.set_position(320)
-        pane.set_hexpand(True)
-        pane.set_vexpand(True)
-        self.set_child(pane)
+        self.action_list = ActionDrawer(store, self._run_action_by_id)
+
+        # the COMPLETE NoteList (search + tag filter + list) goes into the
+        # drawer — its listbox is already parented inside the NoteList
+        self.left_revealer = self._drawer(self.list, "drawer",
+                                          ui.get("left_drawer", False))
+        right = Gtk.ScrolledWindow(child=self.action_list.listbox)
+        right.set_vexpand(True)
+        self.right_revealer = self._drawer(right, "drawer-right",
+                                           ui.get("right_drawer", False))
+
+        self._column = self._writing_column()
+        self.header = self._header_bar()
+        self.statusbar = self._status_bar()
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        root.append(self.header)
+        middle = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0,
+                         vexpand=True)
+        middle.append(self.left_revealer)
+        middle.append(self._column)
+        middle.append(self.right_revealer)
+        root.append(middle)
+        root.append(self.statusbar)
+        self.set_child(root)
 
         key = Gtk.EventControllerKey()
         key.connect("key-pressed", self._on_key)
         self.add_controller(key)
-
-        from . import theme
+        self.connect("close-request", self._on_close_request)
 
         css = Gtk.CssProvider()
         css.load_from_data(theme.theme_css().encode())
         Gtk.StyleContext.add_provider_for_display(
             self.get_display(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         theme.ThemeWatcher(css, lambda: None)
+
+        self.sync = None
+        sync = sync_config()
+        if sync:
+            from gi.repository import GLib
+
+            self.sync = SyncScheduler(store, sync,
+                                      on_state=self._sync_state, glib=GLib)
+            self.editor.on_save = self.sync.note_saved
+        self.apply_ui_config()
         self.reload_actions()
         self.reload_workspaces()
-        self.sync = None
-        self._notes = []
-        from .paths import sync_config
+        self._launch()
 
-        cfg = sync_config()
-        if cfg:
-            self.sync = SyncScheduler(store, cfg, self)
-            self.editor.on_save = self.sync.note_saved
+    # -- launch-to-type ---------------------------------------------------
 
-    def note(self, message: str) -> None:
-        """A status line for transient sync/other notices (statusbar later)."""
-        self._notes.append(message)
-        del self._notes[:-20]
+    def _on_close_request(self, *_):
+        self.store.purge_empty_notes()
+        return False  # allow the close
 
-    # -- data refresh ----------------------------------------------------
+    def _launch(self):
+        self.reactivate()
 
-    def reload_actions(self):
-        self.action_model.clear()
-        for action in self.store.actions():
-            self.action_model.append([action["name"], action["id"]])
+    def reactivate(self):
+        """Launch or re-activation: reuse the last active note within the
+        timeout, else a fresh blank note; focus, always."""
+        timeout = self.new_note_timeout
+        last = self.store.latest_active()
+        age = (time.time() - last["accessed"]) if last else None
+        if launch.should_reuse(timeout, age) and last:
+            self.list.reload()
+            self.open_note(last["id"])
+        else:
+            self.store.purge_empty_notes()
+            note_id = self.store.create_note()
+            self.list.reload()
+            self.open_note(note_id)
+        GLib.idle_add(self.editor.view.grab_focus)
+        GLib.idle_add(self._refresh_counts)
 
-    def reload_workspaces(self):
-        self.workspace_names = [w["name"] for w in self.store.workspaces()]
+    def _switch_note(self, note_id: str | None):
+        """Switch away from the current note: empty never-typed notes die."""
+        if self.current_note_id and self.current_note_id != note_id:
+            if launch.is_untyped(self.editor._text()):
+                self.store.purge_empty_notes(keep_id=note_id)
+                self.list.reload(self.list.search.get_text())
 
     def open_note(self, note_id: str) -> None:
+        self._switch_note(note_id)
+        self.current_note_id = note_id
         self.editor.open(note_id)
         self.tagbar.set_note(note_id)
+        self.list.select(note_id)
 
-    def apply_workspace(self, spec: dict) -> None:
-        self.active_spec = spec
-        self.list.reload_spec(spec)
+    # -- layout -----------------------------------------------------------
 
-    def save_workspace(self) -> None:
-        import time
+    def _drawer(self, child, css, visible):
+        revealer = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_LEFT
+                                if css == "drawer" else
+                                Gtk.RevealerTransitionType.SLIDE_RIGHT,
+                                reveal_child=visible, transition_duration=180)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=[css])
+        box.set_size_request(240, -1)
+        box.append(child)
+        revealer.set_child(box)
+        return revealer
 
-        name = time.strftime("workspace %m-%d %H:%M")
-        spec = {"folders": [INBOX], "tags": [], "tag_match": "any",
-                "order": "modified DESC"}
-        self.store.save_workspace(name, spec)
-        self.reload_workspaces()
+    def _writing_column(self):
+        self.tagbar = TagPillBar(self.store, lambda: self.editor.note_id)
+        column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0,
+                         css_classes=["text-column"], hexpand=True,
+                         valign=Gtk.Align.FILL)
+        inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0,
+                        halign=Gtk.Align.CENTER, vexpand=True)
+        inner.set_size_request(min(int((self.cfg.get("ui") or {}).get(
+            "column_width", 740)), 740), -1)
+        inner.append(self.tagbar)
+        inner.append(self.editor)
+        inner.append(self.preview)
+        column.append(inner)
+        return column
 
-    # -- actions ---------------------------------------------------------
+    def _header_bar(self):
+        header = Gtk.HeaderBar()
+        self.list_toggle = header_toggle("List", self._toggle_list, "drawer")
+        new_btn = Gtk.Button(label="New note")
+        new_btn.connect("clicked", lambda *_: self._new_note())
+        header.pack_start(self.list_toggle)
+        header.pack_start(new_btn)
+        self.search_btn = header_toggle("Search", self._focus_search, "flat")
+        header.pack_end(header_toggle("Settings", self._show_settings, "settings"))
+        self.actions_toggle = header_toggle("Actions", self._toggle_actions, "drawer")
+        header.pack_end(self.actions_toggle)
+        header.pack_end(header_toggle("Focus", self._toggle_focus_mode, "focus"))
+        header.pack_end(self.search_btn)
+        header.set_show_title_buttons(True)
+        return header
 
-    def _run_action(self, _btn=None):
-        sel = self.action_combo.get_active_iter()
-        if sel is None or not self.editor.note_id:
+    def _status_bar(self):
+        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12,
+                      css_classes=["statusbar"])
+        self.counts_label = Gtk.Label(label="0 words · 0 chars", xalign=0.0,
+                                      hexpand=True)
+        self.sync_label = Gtk.Label(label="sync off")
+        self.syntax_label = Gtk.Label(label="markdown")
+        bar.append(self.counts_label)
+        bar.append(self.sync_label)
+        bar.append(self.syntax_label)
+        return bar
+
+    # -- config -----------------------------------------------------------
+
+    def _load_cfg(self) -> dict:
+        from .paths import load_config
+
+        return load_config()
+
+    def apply_ui_config(self):
+        ui = self.cfg.get("ui") or {}
+        self.new_note_timeout = launch.timeout_from_config(
+            ui.get("new_note_after_seconds"))
+        self.editor.apply_font(ui.get("font_family"), ui.get("font_size"),
+                               ui.get("line_height"))
+        width = int(ui.get("column_width", 740))
+        self._column.get_first_child().set_size_request(min(width, 1200), -1)
+        for revealer, key in ((self.left_revealer, "left_drawer"),
+                              (self.right_revealer, "right_drawer")):
+            visible = bool(ui.get(key, False))
+            revealer.set_reveal_child(visible)
+        self._sync_toggle_states()
+
+    def _persist_ui(self):
+        from .paths import save_config
+
+        self.cfg = save_config({"ui": {
+            "left_drawer": self.left_revealer.get_reveal_child(),
+            "right_drawer": self.right_revealer.get_reveal_child(),
+            "new_note_after_seconds": self.new_note_timeout,
+        }})
+
+    # -- toggles ----------------------------------------------------------
+
+    def _toggle_list(self):
+        self.left_revealer.set_reveal_child(
+            not self.left_revealer.get_reveal_child())
+        self._persist_ui()
+        self._sync_toggle_states()
+
+    def _toggle_actions(self):
+        self.right_revealer.set_reveal_child(
+            not self.right_revealer.get_reveal_child())
+        self._persist_ui()
+        self._sync_toggle_states()
+
+    def _toggle_focus_mode(self):
+        entering = self.header.get_visible()  # chrome shown = entering focus
+        self.header.set_visible(not entering)
+        self.statusbar.set_visible(not entering)
+        if entering:
+            self.left_revealer.set_reveal_child(False)
+            self.right_revealer.set_reveal_child(False)
+        else:
+            ui = self.cfg.get("ui") or {}
+            self.left_revealer.set_reveal_child(bool(ui.get("left_drawer", False)))
+            self.right_revealer.set_reveal_child(bool(ui.get("right_drawer", False)))
+        self.editor.view.grab_focus()
+
+    def _focus_search(self):
+        if not self.left_revealer.get_reveal_child():
+            self._toggle_list()
+        self.list.search.grab_focus()
+
+    def _sync_toggle_states(self):
+        self.list_toggle.set_active(self.left_revealer.get_reveal_child())
+        self.actions_toggle.set_active(self.right_revealer.get_reveal_child())
+
+    # -- notes ------------------------------------------------------------
+
+    def _new_note(self):
+        self.store.purge_empty_notes()
+        note_id = self.store.create_note()
+        self.list.reload()
+        self.open_note(note_id)
+        GLib.idle_add(self.editor.view.grab_focus)
+
+    def _on_editor_save(self):
+        pass  # persistence already committed; the scheduler debounce is the hook
+
+    def _on_counts(self, text: str):
+        words = len(text.split())
+        chars = len(text)
+        self.counts_label.set_label(f"{words} words · {chars} chars")
+
+    def _refresh_counts(self) -> bool:
+        self._on_counts(self.editor._text())
+        return False
+
+    def _sync_note(self, message: str):
+        self.note(message)
+
+    def _sync_state(self, state: str):
+        label = {
+            "syncing": "syncing…", "synced": "synced",
+            "cannot reach sync service": "sync: service unreachable",
+        }.get(state, state)
+        self.sync_label.set_label(label)
+
+    def note(self, message: str) -> None:
+        self.sync_label.set_label(message)
+
+    def select_note_id(self, note_id: str):
+        self.list.select(note_id)
+
+    # -- actions ----------------------------------------------------------
+
+    def _run_action_by_id(self, action_id: str):
+        if not self.editor.note_id:
             return
-        action_id = self.action_model[sel][1]
         result = ActionRunner(self.store).run(action_id, self.editor.note_id)
         self.list.reload(self.list.search.get_text())
         self.open_note(self.editor.note_id)
         return result
 
-    def _toggle_preview(self):
-        visible = not self.preview.get_visible()
-        self.preview.set_visible(visible)
-        if visible:
-            self.preview.show_markdown(self.editor._text())
+    def _show_settings(self):
+        from .settings import SettingsDialog
+
+        dlg = SettingsDialog(self, self.cfg, self._settings_saved)
+        dlg.present()
+
+    def _settings_saved(self, cfg: dict):
+        self.cfg = cfg
+        self.apply_ui_config()
+        sync = sync_config()
+        if sync and self.sync is None:
+            from gi.repository import GLib
+
+            self.sync = SyncScheduler(self.store, sync,
+                                      on_state=self._sync_state, glib=GLib)
+            self.editor.on_save = self.sync.note_saved
+        elif not sync and self.sync is not None:
+            self.sync.stop()  # cleared in Settings: cancel timers cleanly
+            self.sync = None
+        elif sync and self.sync is not None:
+            self.sync.stop()  # endpoint changed: reconfigure cleanly
+            from gi.repository import GLib
+
+            self.sync = SyncScheduler(self.store, sync,
+                                      on_state=self._sync_state, glib=GLib)
+            self.editor.on_save = self.sync.note_saved
 
     def _show_history(self):
         if not self.editor.note_id:
@@ -305,91 +368,143 @@ class MainWindow(Gtk.ApplicationWindow):
                 if ws:
                     self.apply_workspace(ws["spec"])
             elif kind == "action":
-                it = self.action_model.get_iter_first()
-                idx = 0
-                while it is not None:
-                    if self.action_model[it][1] == value:
-                        self.action_combo.set_active(idx)
-                        break
-                    it = self.action_model.iter_next(it)
-                    idx += 1
-                self._run_action()
+                self._run_action_by_id(value)
 
         dlg = SwitcherDialog(self, self.store, picked)
         dlg.present()
 
-    # -- actions ---------------------------------------------------------
+    def apply_workspace(self, spec: dict):
+        self.list.reload_spec(spec)
+
+    def save_workspace(self):
+        name = time.strftime("workspace %m-%d %H:%M")
+        spec = {"folders": [INBOX], "tags": [], "tag_match": "any",
+                "order": "modified DESC"}
+        self.store.save_workspace(name, spec)
+        self.reload_workspaces()
+
+    def reload_actions(self):
+        self.action_list.reload(self.store.actions())
+
+    def reload_workspaces(self):
+        pass  # workspaces come through the switcher and specs
+
+    # -- keys -------------------------------------------------------------
+
+    def _focus_kind(self) -> str:
+        focus = self.get_focus()
+        if isinstance(focus, Gtk.TextView) or isinstance(focus, Gtk.Editable):
+            return keys.FOCUS_TEXT
+        if isinstance(focus, (Gtk.ListBoxRow, Gtk.ListBox)):
+            return keys.FOCUS_LIST
+        return keys.FOCUS_OTHER
 
     def _on_key(self, _, keyval, __, state, ___):
         name = Gdk.keyval_name(keyval)
-        ctrl = state & Gdk.ModifierType.CONTROL_MASK
-        if ctrl and name == "n":
-            note_id = self.store.create_note()
+        ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
+        shift = bool(state & Gdk.ModifierType.SHIFT_MASK)
+        action = keys.resolve(ctrl, shift, name, self._focus_kind())
+        return self._dispatch(action)
+
+    def _dispatch(self, action: str | None) -> bool:
+        if action is None:
+            return False
+        handler = {
+            "new-note": self._new_note,
+            "toggle-list": self._toggle_list,
+            "toggle-actions": self._toggle_actions,
+            "switcher": self._show_switcher,
+            "toggle-preview": self._toggle_preview,
+            "history": self._show_history,
+            "settings": self._show_settings,
+            "save-workspace": self.save_workspace,
+            "refresh-list": lambda: self.list.reload(self.list.search.get_text()),
+            "run-action": self._run_selected_action,
+            "focus-mode": self._toggle_focus_mode,
+            "cursor-down": lambda: self.list.move_cursor(1),
+            "cursor-up": lambda: self.list.move_cursor(-1),
+            "open": lambda: self.open_note(self.list.current_note_id() or ""),
+            "clear-selection": lambda: self.list.listbox.select_row(None),
+            "flag": self._flag_selected,
+            "archive": self._archive_selected,
+            "trash": self._trash_selected,
+        }.get(action)
+        if handler is None:
+            return False
+        handler()
+        return True
+
+    def _run_selected_action(self):
+        action_id = self.action_list.selected_id()
+        if action_id:
+            self._run_action_by_id(action_id)
+
+    def _flag_selected(self):
+        note_id = self.list.current_note_id()
+        if note_id:
+            note = self.store.get_note(note_id)
+            if note:
+                self.store.set_flag(note_id, not note["flagged"])
+
+    def _archive_selected(self):
+        note_id = self.list.current_note_id()
+        if note_id:
+            self.store.set_folder(note_id, ARCHIVE)
             self.list.reload()
-            self.open_note(note_id)
-            return True
-        if ctrl and name == "p":
-            self._toggle_preview()
-            return True
-        if ctrl and name == "h":
-            self._show_history()
-            return True
-        if ctrl and name == "k":
-            self._show_switcher()
-            return True
-        if ctrl and name == "s":
-            self.save_workspace()
-            return True
-        if ctrl and name in [str(i) for i in range(1, 10)]:
-            idx = int(name) - 1
-            if idx < len(self.workspace_names):
-                ws = self.store.workspace(self.workspace_names[idx])
-                if ws:
-                    self.apply_workspace(ws["spec"])
-            return True
-        if ctrl and name == "Return":
-            self._run_action()
-            return True
-        if ctrl and name == "r":
-            self.list.reload(self.list.search.get_text())
-            return True
-        if name == "j" or name == "Down":
-            self.list.move_cursor(1)
-            return True
-        if name == "k" or name == "Up":
-            self.list.move_cursor(-1)
-            return True
-        if name == "Return":
-            note_id = self.list.current_note_id()
-            if note_id:
-                self.open_note(note_id)
-            return True
-        if name == "Escape":
-            self.list.listbox.select_row(None)
-            return True
-        if name == "slash" and not ctrl:
-            self.list.search.grab_focus()
-            return True
-        if name == "f":
-            note_id = self.list.current_note_id()
-            if note_id:
-                note = self.store.get_note(note_id)
-                if note:
-                    self.store.set_flag(note_id, not note["flagged"])
-            return True
-        if name == "e":
-            note_id = self.list.current_note_id()
-            if note_id:
-                self.store.set_folder(note_id, ARCHIVE)
-                self.list.reload()
-            return True
-        if name == "Delete":
-            note_id = self.list.current_note_id()
-            if note_id:
-                self.store.set_folder(note_id, TRASH)
-                self.list.reload()
-            return True
-        return False
+
+    def _trash_selected(self):
+        note_id = self.list.current_note_id()
+        if note_id:
+            self.store.set_folder(note_id, TRASH)
+            self.list.reload()
+
+    def _toggle_preview(self):
+        visible = not self.preview.get_visible()
+        self.preview.set_visible(visible)
+        if visible:
+            self.preview.show_markdown(self.editor._text())
+
+
+def header_toggle(label, callback, kind):
+    btn = Gtk.Button(label=label)
+    btn.connect("clicked", lambda *_: callback())
+    btn.add_css_class("flat")
+    return btn
+
+
+class ActionDrawer:
+    """The right drawer's content: the actions, one click to run on the open
+    note."""
+
+    def __init__(self, store, run_cb):
+        self.store = store
+        self.run_cb = run_cb
+        self.listbox = Gtk.ListBox()
+        self.listbox.connect("row-activated", self._on_row)
+        self.reload([])
+
+    def reload(self, actions):
+        child = self.listbox.get_first_child()
+        while child:
+            nxt = child.get_next_sibling()
+            self.listbox.remove(child)
+            child = nxt
+        self._ids = []
+        for action in actions:
+            row = Gtk.ListBoxRow()
+            row.action_id = action["id"]
+            row.set_child(Gtk.Label(label=action["name"], xalign=0.0,
+                                    margin_top=4, margin_bottom=4,
+                                    margin_start=8, margin_end=8))
+            self.listbox.append(row)
+            self._ids.append(action["id"])
+
+    def _on_row(self, _box, row):
+        self.run_cb(row.action_id)
+
+    def selected_id(self):
+        row = self.listbox.get_selected_row()
+        return row.action_id if row else None
 
 
 class NoteList(Gtk.Box):
@@ -399,27 +514,44 @@ class NoteList(Gtk.Box):
         self.on_open = on_open
         self.search = Gtk.SearchEntry()
         self.search.connect("search-changed", self._on_search)
-
         self.tag_filter = Gtk.Entry(placeholder_text="filter tags (comma = all of)",
                                     hexpand=True)
         self.tag_filter.connect("changed", self._on_search)
-
         filter_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         filter_row.append(self.search)
         filter_row.append(self.tag_filter)
-
         self.listbox = Gtk.ListBox()
         self.listbox.set_vexpand(True)
+        self.listbox.connect("row-activated", self._on_row_activated)
         self.append(filter_row)
         self.append(Gtk.ScrolledWindow(child=self.listbox))
         self.search.connect("activate", lambda *_: self.focus_first())
+        list_key = Gtk.EventControllerKey()
+        list_key.connect("key-pressed", self._on_list_key)
+        self.listbox.add_controller(list_key)
         self.reload()
 
-    def _current_spec(self) -> dict:
-        tags = [t.strip() for t in self.tag_filter.get_text().split(",") if t.strip()]
-        return {"folders": None, "tags": tags or None,
-                "tag_match": "all" if len(tags) > 1 else "any",
-                "order": "modified DESC"}
+    def _on_row_activated(self, _box, row):
+        if row:
+            self.on_open(row.note_id)
+
+    def _on_list_key(self, _, keyval, __, state, ___):
+        name = Gdk.keyval_name(keyval)
+        ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
+        action = keys.resolve(ctrl, False, name, keys.FOCUS_LIST)
+        if action and not ctrl:
+            window = self.get_root()
+            if window is not None and hasattr(window, "_dispatch"):
+                return window._dispatch(action)
+        return False
+
+    def select(self, note_id: str):
+        row = self.listbox.get_first_child()
+        while row:
+            if getattr(row, "note_id", None) == note_id:
+                self.listbox.select_row(row)
+                return
+            row = row.get_next_sibling()
 
     def reload(self, query: str = ""):
         child = self.listbox.get_first_child()
@@ -434,7 +566,7 @@ class NoteList(Gtk.Box):
         for note in rows[:200]:
             row = Gtk.ListBoxRow()
             title = (note["content"] or "").strip().splitlines()
-            label = Gtk.Label(label=(title[0][:60] if title else "(empty)"),
+            label = Gtk.Label(label=(title[0][:60] if title else "(empty note)"),
                               halign=Gtk.Align.START, margin_top=4, margin_bottom=4,
                               margin_start=8, margin_end=8)
             row.set_child(label)
@@ -472,6 +604,12 @@ class NoteList(Gtk.Box):
             self.listbox.select_row(target)
             self.on_open(target.note_id)
 
+    def _current_spec(self) -> dict:
+        tags = [t.strip() for t in self.tag_filter.get_text().split(",") if t.strip()]
+        return {"folders": None, "tags": tags or None,
+                "tag_match": "all" if len(tags) > 1 else "any",
+                "order": "modified DESC"}
+
 
 def run_main() -> int:
     from gi.repository import Adw, Gio
@@ -493,14 +631,19 @@ def run_main() -> int:
         nonlocal win
         if win is None:
             win = MainWindow(_app, store)
-            win.present()
+        else:
+            win.reactivate()
         win.present()
+        GLib.idle_add(win.editor.view.grab_focus)
 
     def on_activate(_app):
         nonlocal win
         if win is None:
             win = MainWindow(_app, store)
+        else:
+            win.reactivate()  # re-launch after the timeout: fresh/reuse
         win.present()
+        GLib.idle_add(win.editor.view.grab_focus)
 
     app.connect("open", on_open)
     app.connect("activate", on_activate)
@@ -515,3 +658,4 @@ def _handle_url(store, url: str) -> str:
 
     parsed = urlhandler.parse(url)
     return urlhandler.apply(store, parsed)
+

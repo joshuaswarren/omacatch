@@ -140,9 +140,11 @@ class Store:
         One statement, autocommitted (isolation_level=None): SQLite does the
         fsync (synchronous=FULL) before this call returns.
         """
+        now = time.time()
         self.conn.execute(
-            "UPDATE notes SET content = ?, modified = ? WHERE id = ?",
-            (content, time.time(), note_id),
+            "UPDATE notes SET content = ?, modified = ?, accessed = ?"
+            " WHERE id = ?",
+            (content, now, now, note_id),
         )
 
     def set_folder(self, note_id: str, folder: int) -> None:
@@ -384,6 +386,25 @@ class Store:
             "INSERT INTO note_sync (id, last_synced) VALUES (?, ?)"
             " ON CONFLICT(id) DO UPDATE SET last_synced = excluded.last_synced",
             (note_id, last_synced))
+
+    def purge_empty_notes(self, keep_id: str | None = None) -> int:
+        """Delete never-typed notes (empty content), keeping `keep_id`.
+        Returns the number removed."""
+        cur = self.conn.execute(
+            "DELETE FROM notes WHERE TRIM(content, ' \n\t\r') = ''"
+            " AND id != COALESCE(?, '')",
+            (keep_id,))
+        return cur.rowcount
+
+    def latest_active(self) -> dict | None:
+        """The most recently touched note (any folder), None when empty."""
+        row = self.conn.execute(
+            "SELECT * FROM notes ORDER BY accessed DESC LIMIT 1").fetchone()
+        return dict(row) if row else None
+
+    def set_accessed(self, note_id: str, when: float) -> None:
+        self.conn.execute("UPDATE notes SET accessed = ? WHERE id = ?",
+                          (when, note_id))
 
     # -- search ----------------------------------------------------------
 
