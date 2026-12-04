@@ -36,7 +36,8 @@ class SyncScheduler:
         self._worker = None
         self._dirty = False
         self._stopped = False
-        self._glib.timeout_add(self.PULL_INTERVAL_MS, self._pull_tick)
+        self._pull_source = self._glib.timeout_add(
+            self.PULL_INTERVAL_MS, self._pull_tick)
 
     # -- public ----------------------------------------------------------
 

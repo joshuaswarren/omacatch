@@ -1,10 +1,9 @@
 """Omarchy theming for Omacatch: live tokens, every widget styled.
 
 Tokens come from the canonical Omarchy theme file
-(~/.local/state/omarchy/current/theme/colors.toml, legacy .config fallback,
-OMASPOOL-era env override kept: OMACATCH_THEME_FILE). Without a theme file
-the Tokyo Night dark palette is the fallback so the app never renders
-unstyled. The CSS is regenerated and re-applied live by ThemeWatcher, which
+(~/.local/state/omarchy/current/theme/colors.toml, legacy .config
+fallback, OMACATCH_THEME_FILE override). Without a theme file the Tokyo
+Night dark palette is the fallback so the app never renders unstyled. The CSS is regenerated and re-applied live by ThemeWatcher, which
 also drives Adw.StyleManager's color scheme from the theme's `mode`, so
 switching any Omarchy dark or light theme restyles the whole app with zero
 restart.

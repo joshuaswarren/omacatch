@@ -140,9 +140,11 @@ class Store:
         One statement, autocommitted (isolation_level=None): SQLite does the
         fsync (synchronous=FULL) before this call returns.
         """
+        now = time.time()
         self.conn.execute(
-            "UPDATE notes SET content = ?, modified = ? WHERE id = ?",
-            (content, time.time(), note_id),
+            "UPDATE notes SET content = ?, modified = ?, accessed = ?"
+            " WHERE id = ?",
+            (content, now, now, note_id),
         )
 
     def set_folder(self, note_id: str, folder: int) -> None:

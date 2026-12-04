@@ -29,3 +29,17 @@ def test_latest_active_orders_by_accessed(tmp_path):
     store.touch_accessed(b)
     assert store.latest_active()["id"] == b
     assert store.latest_active()["content"] == "b"
+
+
+def test_save_content_refreshes_accessed(tmp_path):
+    """Typing resets the New-Note-After idle timer: save_content updates
+    'accessed', so the launch gate measures the last keystroke, not the
+    last open."""
+    store = Store(tmp_path / "t.db")
+    note_id = store.create_note("start")
+    before = store.get_note(note_id)["accessed"]
+    time.sleep(0.02)
+    store.save_content(note_id, "typed more")
+    after = store.get_note(note_id)["accessed"]
+    assert after > before
+    assert store.latest_active()["id"] == note_id
