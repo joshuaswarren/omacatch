@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "omacatch"
+version = "0.1.0"
+description = "Instant-capture notepad for Omarchy with per-keystroke durable storage"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Joshua Warren" }]
+dependencies = []
+
+[project.optional-dependencies]
+# Runtime GUI deps; installed by the PKGBUILD, not by pip in CI.
+gtk = ["PyGObject>=3.46"]
+dev = ["pytest>=8"]
+
+[project.scripts]
+omacatch = "omacatch.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

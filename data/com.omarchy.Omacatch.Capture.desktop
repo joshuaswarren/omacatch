@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Omacatch Capture
+Comment=Floating quick-capture window
+Exec=omacatch capture
+Icon=com.omarchy.Omacatch
+Terminal=false
+NoDisplay=true
+StartupNotify=true
+StartupWMClass=com.omarchy.Omacatch.Capture

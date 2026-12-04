@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Omacatch
+Comment=Instant-capture notepad with per-keystroke durable storage
+Exec=omacatch open
+Icon=com.omarchy.Omacatch
+Terminal=false
+Categories=Utility;Office;
+StartupNotify=true
+StartupWMClass=com.omarchy.Omacatch
