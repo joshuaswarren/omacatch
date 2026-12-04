@@ -406,7 +406,7 @@ class MainWindow(Gtk.ApplicationWindow):
             return keys.FOCUS_LIST
         return keys.FOCUS_OTHER
 
-    def _on_key(self, _, keyval, __, state, ___):
+    def _on_key(self, _controller, keyval, _keycode, state):
         name = Gdk.keyval_name(keyval)
         ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
         shift = bool(state & Gdk.ModifierType.SHIFT_MASK)
@@ -542,7 +542,7 @@ class NoteList(Gtk.Box):
         if row:
             self.on_open(row.note_id)
 
-    def _on_list_key(self, _, keyval, __, state, ___):
+    def _on_list_key(self, _controller, keyval, _keycode, state):
         name = Gdk.keyval_name(keyval)
         ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
         action = keys.resolve(ctrl, False, name, keys.FOCUS_LIST)
