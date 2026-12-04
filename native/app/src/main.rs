@@ -156,7 +156,7 @@ fn build(app: &adw::Application, engine: Arc<Engine>) -> Rc<Ui> {
     let window = adw::ApplicationWindow::builder().application(app).title("Omacatch").default_width(1000).default_height(700).content(&root).build();
     let theme = theme::install(&gtk::prelude::WidgetExt::display(&window), ui_cfg.clone());
 
-    let (sync_tx, sync_rx) = async_channel::unbounded::<net::Event>();
+    let (sync_tx, sync_rx) = async_channel::bounded::<net::Event>(net::EVENT_QUEUE);
     let syncer = config::sync_config(&cfg).map(|sc| {
         net::Syncer::start(engine.clone(), sc, move |ev| {
             let _ = sync_tx.send_blocking(ev);

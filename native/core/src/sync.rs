@@ -387,6 +387,21 @@ mod tests {
     }
 
     #[test]
+    fn export_marks_each_pushed_note_with_its_base_watermark() {
+        let e = engine();
+        let b = bundle(vec![wire("a", "base", 10.0)]);
+        e.call(move |c| merge(c, &b, &[]));
+        e.op(Op::Replace { id: "a".into(), at: 20.0, content: "local".into() });
+        let n = e.call(|c| c.launch(Some(60)));
+        let fresh_id = n.id.clone();
+        let (exported, _) = e.call(|c| export(c));
+        let a = exported.notes.iter().find(|n| n.id == "a").unwrap();
+        assert_eq!(a.base, Some(10.0));
+        let fresh = exported.notes.iter().find(|n| n.id == fresh_id).unwrap();
+        assert_eq!(fresh.base, None);
+    }
+
+    #[test]
     fn export_is_the_service_shape() {
         let e = engine();
         let n = e.call(|c| c.launch(Some(60)));

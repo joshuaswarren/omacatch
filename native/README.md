@@ -62,11 +62,15 @@ with `Authorization: Bearer` from `sync.token_file`, read per request.
 - GET sends `If-None-Match` with the last `ETag`, so an unchanged service answers 304 and nothing
   is parsed or merged.
 - A push goes out 2 s after the first unpushed edit, and a pull runs every 5 s.
+- A failed request retries with exponential backoff. Pending edits stay queued locally until the
+  service accepts them.
 - The merge keeps newest-wins and conflict copies, but uses per-note watermarks: a side that has
   not moved past the last shared version is stale, not in conflict. The service's echo of this
   client's own push is therefore never a conflict, unlike the content-only merge.
 - Each pushed row carries `base` (its watermark) for the service fast-forward in
   joshuaswarren/omacatch#7. Services without that change ignore the field.
+- Sync events reach the UI through a bounded 8-entry channel. HTTP, JSON, export, and merge all
+  stay off the UI thread.
 
 **Theme.** `colors.toml` tokens become `@define-color` CSS (Tokyo Night when there is no theme
 file). File monitors re-apply the CSS the moment the theme changes, and `mode` switches
