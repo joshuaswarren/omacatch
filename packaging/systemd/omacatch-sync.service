@@ -1,0 +1,14 @@
+[Unit]
+Description=Omacatch tailnet sync service (omacatch-sync/1)
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/share/omacatch/server/omacatch_sync.py --token-file %h/.config/omacatch/sync-token --state %h/.local/state/omacatch/sync-server.json --host 0.0.0.0 --port 8791
+Restart=on-failure
+RestartSec=2
+
+# Tailnet-only: the token is required on every request, but keep the host
+# firewalled to the tailnet interface so the service is never internet-facing.
+
+[Install]
+WantedBy=default.target

@@ -84,7 +84,35 @@ omacatch://search?query=...
 omacatch://runAction?id=...&text=...
 ```
 
-The desktop entry registers the handler; the CLI also accepts a URL directly.
+## Live tailnet sync
+
+With a sync service running (user systemd unit `omacatch-sync.service`, e.g.
+on a tailnet host at port 8791), the desktop syncs automatically: a push is
+debounced 2 s after each local save, a pull runs every 5 s, and everything
+merges through the same conflict-copy engine as the offline bundles — a
+keystroke is never dropped, online or off. Enable it in
+`~/.config/omacatch/config.json`:
+
+```json
+{"sync": {"url": "http://comms-broker:8791",
+          "token_file": "~/.config/omacatch/sync-token"}}
+```
+
+API contract (both apps speak exactly this):
+
+- `GET /v1/sync` — header `Authorization: Bearer <token>`; answers `200` with
+  the current merged omacatch-sync/1 bundle JSON (`revision` field inside),
+  `X-Revision: <n>` and `ETag: "rev-<n>"`; `If-None-Match: "rev-<n>"` answers
+  `304`. Missing/wrong token: `401`.
+- `POST /v1/sync` — same header, body = the client's omacatch-sync/1 bundle;
+  the service merges (deterministic LWW, conflict copies preserved), bumps
+  the revision, persists atomically, and answers `200` with the merged
+  bundle (`revision` inside), `X-Revision`, and `X-Merge-Created/-Updated/-
+  Conflicted` counts. Bad body: `400`.
+- Offline: the desktop keeps working and retries on the next cycle.
+
+The same token file pattern as main-status: the token lives in a file, read
+per request, never in the repo.
 
 ## Sync (local-first)
 
