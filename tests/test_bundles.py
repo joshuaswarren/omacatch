@@ -43,3 +43,20 @@ def test_starter_pack_steps_are_safe_by_construction():
             if step.get("type") == "shell":
                 # commands carry no templates at all, or the safe [[date]]
                 assert "[[" not in command or "[[date]]" in command
+
+
+def test_obsidian_pack_path_uses_tilde(tmp_path):
+    obsidian = next(a for a in bundles.STARTER_PACK if a["name"] == "Save To Obsidian Vault")
+    path_step = next(s for s in obsidian["steps"] if s["type"] == "export")
+    assert path_step["path"].startswith("~/")  # expanduser resolves; $HOME does not
+    assert "$HOME" not in path_step["path"]
+
+
+def test_export_expands_env_vars(tmp_path, monkeypatch):
+    import os
+
+    from omacatch.actions import _export
+
+    monkeypatch.setenv("OMACATCH_TEST_DIR", str(tmp_path))
+    _export("$OMACATCH_TEST_DIR/via-env.txt", "hello")
+    assert (tmp_path / "via-env.txt").read_text() == "hello"

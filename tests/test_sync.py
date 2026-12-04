@@ -101,3 +101,46 @@ def test_bundle_file_is_atomic_and_roundtrips(tmp_path):
     assert remote is not None
     syncmod.merge_into(b, remote)
     assert b.list_notes()[0]["content"] == "persist me"
+
+
+def test_merge_is_atomic_on_mid_merge_crash(tmp_path):
+    """A crash mid-merge must roll back everything: no partial notes, no
+    half-applied watermarks."""
+    a, b = _two_stores(tmp_path)
+    note_id = a.create_note("seed")
+    syncmod.merge_into(b, a.export_bundle())
+
+    remote = b.export_bundle()
+    remote["notes"].append({
+        "id": "cafebad", "content": "new remote note", "flagged": 0,
+        "flag_type": 0, "folder": 0, "created": 1.0,
+        "modified": 2.0, "accessed": 2.0, "lat": None, "lon": None,
+    })
+    # sabotage the tag phase so the merge dies after the notes phase applied
+    def exploding_import_tag(name):
+        raise RuntimeError("crash mid-merge")
+
+    remote["tags"] = [{"id": "t", "name": "sabotage"}]
+    real_import_tag = a.import_tag
+    a.import_tag = exploding_import_tag  # type: ignore[method-assign]
+    try:
+        try:
+            syncmod.merge_into(a, remote)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("merge should have raised")
+    finally:
+        a.import_tag = real_import_tag  # type: ignore[method-assign]
+
+    # rollback guarantees: the divergent-conflict machinery never ran, the
+    # new remote note is absent, watermarks untouched
+    assert a.get_note("cafebad") is None
+    assert a.watermark("cafebad") is None
+    assert a.get_note(note_id)["content"] == "seed"
+    assert a.all_tags() == []  # the sabotaged tag insert rolled back too
+    # and the store still works: a clean merge succeeds afterwards
+    b.create_note("post-crash note")
+    summary = syncmod.merge_into(a, b.export_bundle())
+    assert summary["created"] >= 1
+    assert any(n["content"] == "post-crash note" for n in a.list_notes(folder=None))

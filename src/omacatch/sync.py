@@ -57,8 +57,21 @@ def _conflict_title(content: str, now: datetime.datetime) -> str:
 
 def merge_into(local: Store, remote: dict,
                now: datetime.datetime | None = None) -> dict:
-    """Merge one remote bundle into the local store. Returns a summary."""
+    """Merge one remote bundle into the local store. Atomic: the whole merge
+    commits or rolls back as one unit — a mid-merge crash can never leave a
+    partial merge with half-applied watermarks. Returns a summary."""
     now = now or datetime.datetime.now()
+    local.conn.execute("BEGIN IMMEDIATE")
+    try:
+        summary = _merge_body(local, remote, now)
+        local.conn.execute("COMMIT")
+        return summary
+    except BaseException:
+        local.conn.execute("ROLLBACK")
+        raise
+
+
+def _merge_body(local: Store, remote: dict, now: datetime.datetime) -> dict:
     created = conflicted = updated = 0
 
     for rrow in remote.get("notes", []):

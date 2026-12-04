@@ -32,7 +32,7 @@ STARTER_PACK = [
      "steps": [{"type": "shell",
                 "command": "mkdir -p \"$HOME/Obsidian\"",
                 "capture": False},
-               {"type": "export", "path": "$HOME/Obsidian/[[title]].md"}]},
+               {"type": "export", "path": "~/Obsidian/[[title]].md"}]},
     {"name": "Append To Daily Note",
      "steps": [{"type": "shell",
                 "command": "mkdir -p \"$HOME/Notes\" &&"
