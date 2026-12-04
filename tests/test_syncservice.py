@@ -214,3 +214,26 @@ def test_a_non_numeric_base_is_refused(service):
     body["notes"][0]["base"] = "yesterday"
     status, _, _ = _post(service, body)
     assert status == 400
+
+
+def test_a_fast_forward_never_moves_the_stored_version_back():
+    """Codex/lab-w98 on #7: a client whose clock trails must not lower the
+    stored `modified`, or the next concurrent edit would also pass as a
+    fast-forward and silently replace the first edit."""
+    merge_bundles = servermod.merge_bundles
+
+    stored = bundle(("a", "original", 100.0))
+    slow = bundle(("a", "edit from a slow clock", 90.0))
+    slow["notes"][0]["base"] = 100.0
+    after_slow, summary = merge_bundles(stored, slow)
+    assert summary["conflicted"] == 1, "a non-advancing edit keeps both texts"
+    primary = next(n for n in after_slow["notes"] if n["id"] == "a")
+    assert primary["modified"] == 100.0
+
+    other = bundle(("a", "concurrent edit", 110.0))
+    other["notes"][0]["base"] = 100.0
+    final, _ = merge_bundles(after_slow, other)
+    texts = sorted(n["content"] for n in final["notes"])
+    assert any(t.endswith("edit from a slow clock") for t in texts), texts
+    assert "concurrent edit" in texts
+    assert all(n["modified"] >= 100.0 for n in final["notes"] if n["id"] == "a")

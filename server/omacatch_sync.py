@@ -130,16 +130,26 @@ def merge_bundles(base: dict, incoming: dict,
 
 
 def _is_fast_forward(row: dict, stored_modified) -> bool:
-    """True when the client says its edit started from the stored version.
+    """True when the client says its edit started from the stored version AND
+    the edit moves the stored version forward.
 
     `base` (optional, per note) is the `modified` the client last synced for
     that note. A client that edited the version this service holds is not in
     conflict with it; without `base` (older clients) the merge stays
-    content-only."""
+    content-only. The incoming `modified` must also be newer than the stored
+    one: the stored `modified` is what the next client's `base` is checked
+    against, so it may never go backwards. An edit from a client whose clock
+    trails takes the conflict-preserving path instead."""
     base = row.get("base")
-    if isinstance(base, bool) or not isinstance(base, (int, float)):
+    modified = row.get("modified")
+    numbers = (int, float)
+    if isinstance(base, bool) or not isinstance(base, numbers):
         return False
-    return isinstance(stored_modified, (int, float)) and base >= stored_modified
+    if isinstance(modified, bool) or not isinstance(modified, numbers):
+        return False
+    if isinstance(stored_modified, bool) or not isinstance(stored_modified, numbers):
+        return False
+    return base >= stored_modified and modified > stored_modified
 
 
 def _stored(row: dict) -> dict:
