@@ -29,87 +29,11 @@ from .editor import Editor
 from .history import HistoryDialog
 from .paths import db_path, sync_config
 from .preview import PreviewPane
+from .sync_scheduler import SyncScheduler
 from .store import ARCHIVE, INBOX, Store, TRASH
 
 DEFAULT_W, DEFAULT_H = 1000, 700
 MIN_W, MIN_H = 360, 400
-
-
-class SyncScheduler:
-    """Live tailnet sync: push debounced 2 s after a local save, pull every
-    5 s. Network runs on a worker thread; the store merge is dispatched back
-    to the GTK main loop. Unreachable service: noted, retried next cycle."""
-
-    PUSH_DEBOUNCE_MS = 2000
-    PULL_INTERVAL_MS = 5000
-
-    def __init__(self, store, cfg, on_done, on_state):
-        self.store = store
-        self.cfg = cfg
-        self._on_done = on_done
-        self._on_state = on_state
-        self._push_source = None
-        self._worker = None
-        self._glib = GLib
-        GLib.timeout_add(self.PULL_INTERVAL_MS, self._pull_tick)
-
-    def note_saved(self) -> None:
-        if self._push_source is not None:
-            self._glib.source_remove(self._push_source)
-        self._push_source = self._glib.timeout_add(self.PUSH_DEBOUNCE_MS,
-                                                   self._do_push)
-
-    def _pull_tick(self) -> bool:
-        self._start("pull")
-        return True
-
-    def _do_push(self) -> bool:
-        self._push_source = None
-        self._start("push")
-        return False
-
-    def _start(self, what: str) -> None:
-        import threading
-
-        if self._worker is not None and self._worker.is_alive():
-            return
-        from . import sync_client
-
-        # Store lives on the main thread (sqlite check_same_thread): export
-        # HERE, run ONLY pure HTTP on the worker, merge back on the main loop.
-        local_bundle = self.store.export_bundle()
-
-        def work():
-            self._on_state("syncing")
-            try:
-                if what == "push":
-                    bundle = sync_client.post_bundle(self.cfg, local_bundle)
-                else:
-                    bundle = sync_client.get_bundle(self.cfg)
-                GLib.idle_add(self._apply, None, bundle, what)
-            except Exception as e:  # unreachable service is normal, never fatal
-                GLib.idle_add(self._apply, e, None, what)
-
-        self._worker = threading.Thread(target=work, daemon=True)
-        self._worker.start()
-
-    def _apply(self, error, bundle, what: str) -> bool:
-        self._worker = None
-        from . import sync as syncmod
-
-        if error is not None:
-            self._on_state("cannot reach sync service")
-            return False
-        summary = syncmod.merge_into(self.store, bundle)
-        if summary.get("created") or summary.get("updated") or summary.get("conflicted"):
-            self.list.reload(self.list.search.get_text())
-            if self.current_note_id:
-                self.open_note(self.current_note_id)
-        self._on_state("synced")
-        conflicted = summary.get("conflicted")
-        if conflicted:
-            self._on_state(f"synced: {conflicted} conflict copies")
-        return False
 
 
 class MainWindow(Gtk.ApplicationWindow):
@@ -136,9 +60,10 @@ class MainWindow(Gtk.ApplicationWindow):
         self.list = NoteList(store, self.open_note)
         self.action_list = ActionDrawer(store, self._run_action_by_id)
 
-        left = Gtk.ScrolledWindow(child=self.list.listbox)
-        left.set_vexpand(True)
-        self.left_revealer = self._drawer(left, "drawer", ui.get("left_drawer", False))
+        # the COMPLETE NoteList (search + tag filter + list) goes into the
+        # drawer — its listbox is already parented inside the NoteList
+        self.left_revealer = self._drawer(self.list, "drawer",
+                                          ui.get("left_drawer", False))
         right = Gtk.ScrolledWindow(child=self.action_list.listbox)
         right.set_vexpand(True)
         self.right_revealer = self._drawer(right, "drawer-right",
@@ -173,10 +98,11 @@ class MainWindow(Gtk.ApplicationWindow):
         self.sync = None
         sync = sync_config()
         if sync:
+            from gi.repository import GLib
+
             self.sync = SyncScheduler(store, sync,
-                                      self._sync_note, self._sync_state)
-            self.editor.on_save = lambda: (self.sync.note_saved(),
-                                           self._on_editor_save())
+                                      on_state=self._sync_state, glib=GLib)
+            self.editor.on_save = self.sync.note_saved
         self.apply_ui_config()
         self.reload_actions()
         self.reload_workspaces()
@@ -189,6 +115,11 @@ class MainWindow(Gtk.ApplicationWindow):
         return False  # allow the close
 
     def _launch(self):
+        self.reactivate()
+
+    def reactivate(self):
+        """Launch or re-activation: reuse the last active note within the
+        timeout, else a fresh blank note; focus, always."""
         timeout = self.new_note_timeout
         last = self.store.latest_active()
         age = (time.time() - last["accessed"]) if last else None
@@ -318,15 +249,16 @@ class MainWindow(Gtk.ApplicationWindow):
         self._sync_toggle_states()
 
     def _toggle_focus_mode(self):
-        focus = not self.header.get_visible()
-        self.header.set_visible(not focus)
-        self.statusbar.set_visible(not focus)
-        self.left_revealer.set_reveal_child(False if focus
-                                            else bool((self.cfg.get("ui") or {})
-                                                      .get("left_drawer", False)))
-        self.right_revealer.set_reveal_child(False if focus
-                                             else bool((self.cfg.get("ui") or {})
-                                                       .get("right_drawer", False)))
+        entering = self.header.get_visible()  # chrome shown = entering focus
+        self.header.set_visible(not entering)
+        self.statusbar.set_visible(not entering)
+        if entering:
+            self.left_revealer.set_reveal_child(False)
+            self.right_revealer.set_reveal_child(False)
+        else:
+            ui = self.cfg.get("ui") or {}
+            self.left_revealer.set_reveal_child(bool(ui.get("left_drawer", False)))
+            self.right_revealer.set_reveal_child(bool(ui.get("right_drawer", False)))
         self.editor.view.grab_focus()
 
     def _focus_search(self):
@@ -396,10 +328,21 @@ class MainWindow(Gtk.ApplicationWindow):
         self.apply_ui_config()
         sync = sync_config()
         if sync and self.sync is None:
+            from gi.repository import GLib
+
             self.sync = SyncScheduler(self.store, sync,
-                                      self._sync_note, self._sync_state)
-            self.editor.on_save = lambda: (self.sync.note_saved(),
-                                           self._on_editor_save())
+                                      on_state=self._sync_state, glib=GLib)
+            self.editor.on_save = self.sync.note_saved
+        elif not sync and self.sync is not None:
+            self.sync.stop()  # cleared in Settings: cancel timers cleanly
+            self.sync = None
+        elif sync and self.sync is not None:
+            self.sync.stop()  # endpoint changed: reconfigure cleanly
+            from gi.repository import GLib
+
+            self.sync = SyncScheduler(self.store, sync,
+                                      on_state=self._sync_state, glib=GLib)
+            self.editor.on_save = self.sync.note_saved
 
     def _show_history(self):
         if not self.editor.note_id:
@@ -688,6 +631,8 @@ def run_main() -> int:
         nonlocal win
         if win is None:
             win = MainWindow(_app, store)
+        else:
+            win.reactivate()
         win.present()
         GLib.idle_add(win.editor.view.grab_focus)
 
@@ -695,6 +640,8 @@ def run_main() -> int:
         nonlocal win
         if win is None:
             win = MainWindow(_app, store)
+        else:
+            win.reactivate()  # re-launch after the timeout: fresh/reuse
         win.present()
         GLib.idle_add(win.editor.view.grab_focus)
 

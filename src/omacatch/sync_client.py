@@ -14,6 +14,7 @@ The token file is read per request (never cached, never logged).
 
 from __future__ import annotations
 
+import os
 import json
 import urllib.error
 import urllib.request
@@ -27,6 +28,7 @@ class SyncOffline(Exception):
 
 
 def _load_token(path: str) -> str:
+    path = os.path.expandvars(os.path.expanduser(path))
     with open(path) as f:
         return f.readline().strip()
 

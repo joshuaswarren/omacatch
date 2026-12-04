@@ -79,7 +79,9 @@ class SettingsDialog(Gtk.Dialog):
         timeout = launch.TIMEOUT_CHOICES[self.timeout_combo.get_selected()][1]
         update = {
             "ui": {
-                "new_note_after_seconds": timeout,
+                # None ("Never") persists as -1 so timeout_from_config can
+                # tell explicit Never from an absent key (default 60s).
+                "new_note_after_seconds": -1 if timeout is None else timeout,
                 "font_family": self.font_entry.get_text().strip() or "monospace",
                 "font_size": int(self.size_spin.get_value()),
                 "line_height": round(self.height_spin.get_value(), 2),
