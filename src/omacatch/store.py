@@ -160,6 +160,16 @@ class Store:
     def snapshot_async(self, note_id: str) -> None:
         self._route("snapshot", note_id)
 
+    # Queued-but-uncommitted saves: readers overlay these so a fast
+    # switch/reactivate never renders a stale committed row.
+    def pending_content(self, note_id: str) -> str | None:
+        w = self.writer
+        return w.pending_content(note_id) if w is not None else None
+
+    def latest_pending(self) -> str | None:
+        w = self.writer
+        return w.latest_pending() if w is not None else None
+
     # -- notes -----------------------------------------------------------
 
     def create_note(self, content: str = "", folder: int = INBOX,

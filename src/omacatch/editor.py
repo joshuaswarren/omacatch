@@ -224,7 +224,10 @@ class Editor(Gtk.Box):
         self._loading = True
         self.note_id = note_id
         note = self.store.get_note(note_id)
-        self.buffer.set_text(note["content"] if note else "")
+        pending = self.store.pending_content(note_id)
+        self.buffer.set_text(
+            pending if pending is not None
+            else note["content"] if note else "")
         self._loading = False
         self.view.grab_focus()
         end = self.buffer.get_end_iter()

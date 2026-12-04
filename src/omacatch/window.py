@@ -124,7 +124,11 @@ class MainWindow(Gtk.ApplicationWindow):
         timeout = self.new_note_timeout
         last = self.store.latest_active()
         age = (time.time() - last["accessed"]) if last else None
-        if launch.should_reuse(timeout, age) and last:
+        pending_id = self.store.latest_pending()
+        if last is None and pending_id is not None:
+            # Typed text still in flight: the row reads empty but is not.
+            self.open_note(pending_id)
+        elif launch.should_reuse(timeout, age) and last:
             self.open_note(last["id"])
         else:
             self.store.purge_empty_notes_async()
@@ -633,7 +637,6 @@ def run_main(service: bool = False) -> int:
                           flags=Gio.ApplicationFlags.HANDLES_OPEN)
     win = None
     capture = None
-    held = False
 
     def on_capture(_action, _param):
         nonlocal capture
@@ -650,16 +653,28 @@ def run_main(service: bool = False) -> int:
     action.connect("activate", on_capture)
     app.add_action(action)
 
+    open_uri = Gio.SimpleAction.new("open-uri", GLib.VariantType("s"))
+    open_uri.connect("activate", on_open_uri)
+    app.add_action(open_uri)
+
+    if service:
+        # A service launch emits `startup`, not `activate`: hold here or the
+        # daemon exits on the inactivity timeout with no window ever created.
+        app.connect("startup", lambda a: a.hold())
+
     def show(_app):
-        nonlocal win, held
+        nonlocal win
         if win is None:
             win = MainWindow(_app, store, resident=service)
-        if service and not held:
-            _app.hold()  # stay resident with zero visible windows
-            held = True
         win.present()  # raise first; the note/list work follows on idle
         GLib.idle_add(win.reactivate)
         GLib.idle_add(win.editor.view.grab_focus)
+
+    def on_open_uri(_action, param):
+        uri = param.get_string()
+        if uri.startswith("omacatch://"):
+            _handle_url(store, uri)
+        show(app)
 
     def on_open(_app, files, _n, _hint):
         for f in files:
