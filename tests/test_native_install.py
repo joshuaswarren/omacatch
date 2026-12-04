@@ -5,6 +5,7 @@ proves the file layout and service transitions without touching this host.
 """
 
 import os
+import sqlite3
 import stat
 import subprocess
 from pathlib import Path
@@ -144,6 +145,59 @@ def test_install_native_cutover_sandbox(tmp_path):
     )
     assert result.returncode == 0, result.stderr + result.stdout
     assert (prefix / "bin" / "omacatch-python").read_bytes() == old
+
+
+def test_install_native_refuses_unsynced_legacy_notes(tmp_path):
+    built = tmp_path / "built"
+    prefix = tmp_path / "prefix"
+    home = tmp_path / "home"
+    config = tmp_path / "config"
+    data = tmp_path / "data"
+    state = tmp_path / "state"
+    fakebin = tmp_path / "fakebin"
+    log = tmp_path / "systemctl.log"
+
+    write_executable(built / "omacatch", "#!/bin/sh\nexit 0\n")
+    write_executable(built / "omacatch-app", "#!/bin/sh\nexit 0\n")
+    write_executable(fakebin / "systemctl", "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$SYSTEMCTL_LOG\"\n")
+    old_bin = write_executable(prefix / "bin" / "omacatch", "#!/usr/bin/env python3\nraise SystemExit(0)\n")
+
+    db = state / "omacatch.db"
+    db.parent.mkdir(parents=True)
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE notes (id TEXT PRIMARY KEY, content TEXT NOT NULL, modified REAL NOT NULL)")
+    conn.execute("CREATE TABLE note_sync (id TEXT PRIMARY KEY, last_synced REAL NOT NULL)")
+    conn.execute("INSERT INTO notes VALUES ('synced', 'already uploaded', 10.0)")
+    conn.execute("INSERT INTO note_sync VALUES ('synced', 10.0)")
+    conn.execute("INSERT INTO notes VALUES ('local-only', 'made while the service was unreachable', 20.0)")
+    conn.commit()
+    conn.close()
+    before = db.read_bytes()
+
+    env = os.environ.copy()
+    env.update(
+        {
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": str(config),
+            "XDG_DATA_HOME": str(data),
+            "OMACATCH_STATE_DIR": str(state),
+            "SYSTEMCTL_LOG": str(log),
+            "PATH": f"{fakebin}:{os.environ['PATH']}",
+        }
+    )
+    args = ["bash", str(SCRIPT), "--skip-build", "--from", str(built), "--prefix", str(prefix), "--no-start"]
+    result = subprocess.run(args, env=env, capture_output=True, text=True)
+    assert result.returncode != 0
+    assert "1 local note has not reached sync" in result.stderr
+    assert "--allow-unsynced" in result.stderr
+    assert old_bin.exists() and not old_bin.is_symlink(), "refusal must leave the Python launcher in place"
+    assert db.read_bytes() == before, "the preflight only reads the legacy database"
+
+    allowed = subprocess.run([*args, "--allow-unsynced"], env=env, capture_output=True, text=True)
+    assert allowed.returncode == 0, allowed.stderr + allowed.stdout
+    assert "1 local note has not reached sync" in allowed.stderr
+    assert (prefix / "bin" / "omacatch").is_symlink()
+    assert db.read_bytes() == before
 
 
 def test_install_native_requires_both_binaries(tmp_path):
