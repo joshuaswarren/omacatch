@@ -74,7 +74,8 @@ def apply(store, parsed: dict) -> str:
         note_id = params.get("id_note") or (store.create_note(text) if text else None)
         from .actions import ActionRunner
 
-        result = ActionRunner(store).run(action_id, note_id=note_id)
+        # URL-triggered runs are never interactive: code steps are refused.
+        result = ActionRunner(store).run(action_id, note_id=note_id, allow_code=False)
         return f"run: {result['status']}"
     raise ValueError(f"unhandled verb {verb!r}")
 

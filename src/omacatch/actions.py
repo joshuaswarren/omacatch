@@ -1,24 +1,32 @@
 """Action engine: named step sequences run against one note.
 
-Step kinds (each templated with [[title]], [[body]], [[line|1]], [[date]],
-[[tags]] — see templates.py):
+Step kinds (templates: [[title]], [[body]], [[line|1]], [[date]], [[tags]] —
+see templates.py):
 - {"type": "clipboard", "text": "[[body]]"}   copy rendered text (wl-copy)
-- {"type": "export", "path": tpl, "text": tpl} write rendered text to a file
-- {"type": "open-url", "url": tpl}            xdg-open the rendered URL
+- {"type": "export", "path": tpl, "text": tpl} write rendered text to a file;
+  the path renders through render_path so [[title]] can never traverse
+- {"type": "open-url", "url": tpl}            rendered through render_url;
+  substituted values are percent-encoded
 - {"type": "shell", "command": tpl, "capture": bool}
-    sh -c the rendered command; note text on stdin; stdout optionally becomes
-    the new text for later steps
 - {"type": "script", "code": str, "capture": bool}
-    python3 -c code; note text on stdin, stdout captured the same way
+    The command/code string is NEVER interpolated with note content — note
+    data reaches the process only via stdin (full text) and the OMACATCH_UUID
+    / OMACATCH_TITLE / OMACATCH_TAGS environment variables. A [[body]] tag in
+    a command renders as empty by construction and is a definition mistake.
 - {"type": "archive"} / {"type": "trash"} / {"type": "tag", "name": tpl}
 
-The whole run is one action_runs row: status ok/error with a step-by-step
-log. Timeouts default 10 s and hard-cap at 60 s — a hung step never hangs
-the app.
+Security model: shell/script steps are code. They run only when the user
+invokes the action interactively (GUI button / CLI). A URL-triggered run
+(omacatch://runAction) is restricted to the non-code steps; a code step in a
+URL-triggered run is refused, never executed silently.
+
+The whole run is one action_runs row: status ok/error/refused with a step
+log. Timeouts default 10 s and hard-cap at 60 s.
 """
 
 from __future__ import annotations
 
+import os
 import subprocess
 import time
 
@@ -31,6 +39,10 @@ MAX_TIMEOUT = 60
 
 class StepError(Exception):
     pass
+
+
+class RefusedError(StepError):
+    """Code step reached the runner through a non-interactive trigger."""
 
 
 def _clip_copy(text: str) -> str:
@@ -53,20 +65,35 @@ def _open_url(url: str) -> str:
     return f"open-url: {url}"
 
 
-def _shell(command: str, text: str, timeout: int) -> str:
+def _action_env(note_id: str | None, text: str, tags: list[str]) -> dict:
+    """Note data reaches code steps as env vars and stdin — never as string
+    substitution into the command, so shell/python metacharacters in the note
+    cannot change what executes."""
+    return {
+        **os.environ,
+        "OMACATCH_UUID": note_id or "",
+        "OMACATCH_TITLE": templates.note_title(text),
+        "OMACATCH_TAGS": ",".join(tags),
+    }
+
+
+def _shell(command: str, text: str, timeout: int, env: dict) -> str:
     proc = subprocess.run(["sh", "-c", command], input=text, text=True,
-                          capture_output=True, timeout=timeout)
+                          capture_output=True, timeout=timeout, env=env)
     if proc.returncode != 0:
         raise StepError(f"shell exited {proc.returncode}: {proc.stderr.strip()}")
     return proc.stdout
 
 
-def _script(code: str, text: str, timeout: int) -> str:
+def _script(code: str, text: str, timeout: int, env: dict) -> str:
     proc = subprocess.run(["python3", "-c", code], input=text, text=True,
-                          capture_output=True, timeout=timeout)
+                          capture_output=True, timeout=timeout, env=env)
     if proc.returncode != 0:
         raise StepError(f"script exited {proc.returncode}: {proc.stderr.strip()}")
     return proc.stdout
+
+
+CODE_STEPS = ("shell", "script")
 
 
 class ActionRunner:
@@ -76,7 +103,7 @@ class ActionRunner:
         self._open_url = open_url
 
     def run(self, action_id: str, note_id: str | None = None,
-            text: str | None = None) -> dict:
+            text: str | None = None, allow_code: bool = True) -> dict:
         action = self.store.action(action_id)
         if action is None:
             raise KeyError(action_id)
@@ -92,10 +119,19 @@ class ActionRunner:
         status = "ok"
         t0 = time.perf_counter()
         try:
+            env = _action_env(note_id, text or "", tags)
             for i, step in enumerate(action["steps"]):
                 try:
-                    log, text = self._one(step, note_id, text, tags)
+                    if step.get("type") in CODE_STEPS and not allow_code:
+                        raise RefusedError(
+                            f"step {step.get('type')} is code; actions triggered "
+                            "by omacatch:// links are restricted to non-code steps")
+                    log, text = self._one(step, note_id, text or "", tags, env)
                     log_lines.append(f"[{i}] {log}")
+                except RefusedError as e:
+                    log_lines.append(f"[{i}] refused: {e}")
+                    status = "refused"
+                    break
                 except StepError as e:
                     log_lines.append(f"[{i}] error: {e}")
                     status = "error"
@@ -114,27 +150,31 @@ class ActionRunner:
                 "text": text, "duration_ms": duration_ms}
 
     def _one(self, step: dict, note_id: str | None, text: str,
-             tags: list[str]) -> tuple[str, str]:
+             tags: list[str], env: dict) -> tuple[str, str]:
         kind = step.get("type")
         timeout = min(int(step.get("timeout", DEFAULT_TIMEOUT)), MAX_TIMEOUT)
         if kind == "clipboard":
             body = templates.render(step.get("text", "[[body]]"), text, tags)
             return self._clipboard(body), text
         if kind == "export":
-            path = templates.render(step["path"], text, tags)
+            path = templates.render_path(step["path"], text, tags)
             body = templates.render(step.get("text", "[[body]]"), text, tags)
             return _export(path, body), text
         if kind == "open-url":
-            url = templates.render(step["url"], text, tags)
+            url = templates.render_url(step["url"], text, tags)
             self._open_url(url)
             return f"open-url: {url}", text
         if kind == "shell":
-            out = _shell(templates.render(step["command"], text, tags), text, timeout)
+            # Empty-content render: content reaches the process via stdin and
+            # OMACATCH_* env vars only, never inside the command string.
+            command = templates.render(step["command"], "", [])
+            out = _shell(command, text, timeout, env)
             if step.get("capture"):
                 return f"shell: captured {len(out)} chars", out
             return f"shell: clean, {len(out)} chars stdout", text
         if kind == "script":
-            out = _script(step["code"], text, timeout)
+            code = templates.render(step["code"], "", [])
+            out = _script(code, text, timeout, env)
             if step.get("capture", True):
                 return f"script: captured {len(out)} chars", out
             return "script: ok", text

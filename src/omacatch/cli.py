@@ -10,6 +10,24 @@ from .store import INBOX, Store
 
 
 def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:]) if argv is None else list(argv)
+
+    # omacatch:// URLs are handled BEFORE argparse: parse_args has required
+    # subcommands and would SystemExit(2) on a bare URL argument.
+    if raw_argv and raw_argv[0].startswith("omacatch://"):
+        from . import urlhandler
+
+        store = Store(db_path())
+        try:
+            print(urlhandler.apply(store, urlhandler.parse(raw_argv[0])))
+            return 0
+        finally:
+            store.close()
+
+    # Desktop launch with %u and no URL (menu entry): just open the window.
+    if not raw_argv:
+        raw_argv = ["open"]
+
     ap = argparse.ArgumentParser(prog="omacatch",
                                  description="instant capture with durable notes")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -33,20 +51,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("capture", help="open the floating capture window")
     sub.add_parser("open", help="open the main window")
 
-    args = ap.parse_args(argv)
-
-    raw = argv[0] if argv is not None else None
-    if raw and raw.startswith("omacatch://"):
-        from . import urlhandler
-        from .paths import db_path as _db
-
-        store = Store(_db())
-        try:
-            print(urlhandler.apply(store, urlhandler.parse(raw)))
-            return 0
-        finally:
-            store.close()
-
+    args = ap.parse_args(raw_argv)
     store = Store(db_path())
     try:
         if args.cmd == "add":

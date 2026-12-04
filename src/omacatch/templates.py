@@ -20,23 +20,55 @@ def note_title(content: str) -> str:
 
 
 def render(template: str, content: str, tags: list[str] | None = None,
-           now: datetime.datetime | None = None) -> str:
+           now: datetime.datetime | None = None,
+           value_transform=None) -> str:
+    """Interpolate a template. `value_transform` runs on every substituted
+    value (used by render_path / render_url to keep content out of dangerous
+    positions); it never touches the literal template text around tags."""
     now = now or datetime.datetime.now()
 
     def sub(m: re.Match) -> str:
         tag = m.group(1)
         if tag == "title":
-            return note_title(content)
-        if tag == "body":
-            return content
-        if tag.startswith("line|"):
+            value = note_title(content)
+        elif tag == "body":
+            value = content
+        elif tag.startswith("line|"):
             n = int(tag.split("|", 1)[1])
             lines = content.splitlines()
-            return lines[n - 1].strip() if 0 < n <= len(lines) else ""
-        if tag == "date":
-            return now.strftime("%Y-%m-%d")
-        if tag == "tags":
-            return ",".join(tags or [])
-        return m.group(0)  # unreachable; TAG only matches known tags
+            value = lines[n - 1].strip() if 0 < n <= len(lines) else ""
+        elif tag == "date":
+            value = now.strftime("%Y-%m-%d")
+        elif tag == "tags":
+            value = ",".join(tags or [])
+        else:
+            return m.group(0)  # unreachable; TAG only matches known tags
+        return value_transform(value) if value_transform else value
 
     return TAG.sub(sub, template)
+
+
+def _path_safe(value: str) -> str:
+    value = value.replace("/", "_").replace("\\", "_").replace("\x00", "")
+    while ".." in value:
+        value = value.replace("..", "_")
+    return value.strip() or "_"
+
+
+def _url_safe(value: str) -> str:
+    import urllib.parse
+
+    return urllib.parse.quote(value, safe="")
+
+
+def render_path(template: str, content: str, tags: list[str] | None = None,
+                now: datetime.datetime | None = None) -> str:
+    """Render for a filesystem path: substituted values can never carry
+    separators or .. segments, so [[title]] cannot traverse directories."""
+    return render(template, content, tags, now, value_transform=_path_safe)
+
+
+def render_url(template: str, content: str, tags: list[str] | None = None,
+               now: datetime.datetime | None = None) -> str:
+    """Render for a URL: substituted values are percent-encoded."""
+    return render(template, content, tags, now, value_transform=_url_safe)

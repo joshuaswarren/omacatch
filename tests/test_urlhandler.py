@@ -36,11 +36,11 @@ def test_apply_create_append_prepend(tmp_path):
 
 def test_apply_runaction_creates_note_and_runs(tmp_path):
     store = Store(tmp_path / "t.db")
-    action_id = store.save_action("upper", [
-        {"type": "script", "code": "print('done')", "capture": False}])
+    action_id = store.save_action("safe", [{"type": "tag", "name": "from-link"}])
     out = urlhandler.apply(store, urlhandler.parse(
         f"omacatch://runAction?id={action_id}&text=new%20note"))
     assert out == "run: ok"
     rows = store.list_notes()
     assert rows[0]["content"] == "new note"
+    assert store.note_tags(rows[0]["id"]) == ["from-link"]
     assert store.runs()[0]["status"] == "ok"
