@@ -70,6 +70,20 @@ CREATE TRIGGER IF NOT EXISTS notes_fts_update AFTER UPDATE ON notes BEGIN
     VALUES ('delete', old.rowid, old.content);
     INSERT INTO notes_fts(rowid, content) VALUES (new.rowid, new.content);
 END;
+CREATE TABLE IF NOT EXISTS actions (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    steps TEXT NOT NULL DEFAULT '[]'
+);
+CREATE TABLE IF NOT EXISTS action_runs (
+    id TEXT PRIMARY KEY,
+    action_id TEXT NOT NULL,
+    note_id TEXT,
+    started REAL NOT NULL,
+    duration_ms INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    log TEXT NOT NULL DEFAULT ''
+);
 """
 
 
@@ -138,21 +152,38 @@ class Store:
         self.conn.execute("DELETE FROM notes WHERE id = ?", (note_id,))
 
     def list_notes(self, folder: int | None = INBOX, flagged: bool | None = None,
-                   tag: str | None = None, order: str = "modified DESC") -> list[dict]:
+                   tag: str | None = None, order: str = "modified DESC",
+                   folders: list[int] | None = None,
+                   tags: list[str] | None = None,
+                   tag_match: str = "any") -> list[dict]:
+        """List notes; `folders`/`tags`/`tag_match` implement a workspace spec.
+
+        SQL pieces and their arguments are appended in the same order so the
+        placeholder positions always match.
+        """
         sql = "SELECT DISTINCT n.* FROM notes n"
         args: list = []
+        wheres: list[str] = []
         if tag is not None:
-            sql += " JOIN note_tags nt ON nt.note_id = n.id JOIN tags t ON t.id = nt.tag_id"
-            sql += " WHERE t.name = ?"
-            args.append(tag)
-        else:
-            sql += " WHERE 1=1"
-        if folder is not None:
-            sql += " AND n.folder = ?"
+            tags = [tag]
+        if tags:
+            marks = ','.join('?' * len(tags))
+            sql += (f" JOIN note_tags nt ON nt.note_id = n.id"
+                    f" JOIN tags t ON t.id = nt.tag_id AND t.name IN ({marks})")
+            args.extend(tags)
+        if folders:
+            wheres.append(f"n.folder IN ({','.join('?' * len(folders))})")
+            args.extend(folders)
+        elif folder is not None:
+            wheres.append("n.folder = ?")
             args.append(folder)
         if flagged is not None:
-            sql += " AND n.flagged = ?"
+            wheres.append("n.flagged = ?")
             args.append(int(flagged))
+        if wheres:
+            sql += " WHERE " + " AND ".join(wheres)
+        if tags and tag_match == "all":
+            sql += f" GROUP BY n.id HAVING COUNT(DISTINCT t.name) = {len(tags)}"
         sql += f" ORDER BY {order}"
         return [dict(r) for r in self.conn.execute(sql, args).fetchall()]
 
@@ -251,6 +282,56 @@ class Store:
         out = dict(row)
         out["spec"] = json.loads(out["spec"])
         return out
+
+    # -- actions ---------------------------------------------------------
+
+    def save_action(self, name: str, steps: list[dict], action_id: str | None = None) -> str:
+        row = self.conn.execute(
+            "SELECT id FROM actions WHERE name = ?", (name,)).fetchone()
+        if row:
+            action_id = row["id"]
+            self.conn.execute("UPDATE actions SET steps = ? WHERE id = ?",
+                              (json.dumps(steps), action_id))
+        elif action_id:
+            self.conn.execute("INSERT INTO actions (id, name, steps) VALUES (?, ?, ?)",
+                              (action_id, name, json.dumps(steps)))
+        else:
+            action_id = uuid.uuid4().hex
+            self.conn.execute("INSERT INTO actions (id, name, steps) VALUES (?, ?, ?)",
+                              (action_id, name, json.dumps(steps)))
+        return action_id
+
+    def action(self, action_id: str) -> dict | None:
+        row = self.conn.execute("SELECT * FROM actions WHERE id = ?", (action_id,)).fetchone()
+        if row is None:
+            row = self.conn.execute("SELECT * FROM actions WHERE name = ?",
+                                    (action_id,)).fetchone()
+        if row is None:
+            return None
+        out = dict(row)
+        out["steps"] = json.loads(out["steps"])
+        return out
+
+    def actions(self) -> list[dict]:
+        return [dict(r) for r in self.conn.execute(
+            "SELECT id, name FROM actions ORDER BY name").fetchall()]
+
+    def delete_action(self, action_id: str) -> None:
+        self.conn.execute("DELETE FROM actions WHERE id = ?", (action_id,))
+
+    def log_run(self, action_id: str, note_id: str | None, started: float,
+                duration_ms: int, status: str, log: str) -> str:
+        run_id = uuid.uuid4().hex
+        self.conn.execute(
+            "INSERT INTO action_runs (id, action_id, note_id, started, duration_ms,"
+            " status, log) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (run_id, action_id, note_id, started, duration_ms, status, log[-4000:]))
+        return run_id
+
+    def runs(self, limit: int = 50) -> list[dict]:
+        return [dict(r) for r in self.conn.execute(
+            "SELECT * FROM action_runs ORDER BY started DESC LIMIT ?",
+            (limit,)).fetchall()]
 
     # -- search ----------------------------------------------------------
 
