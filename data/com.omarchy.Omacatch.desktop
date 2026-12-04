@@ -9,3 +9,4 @@ Terminal=false
 Categories=Utility;Office;
 StartupNotify=true
 StartupWMClass=com.omarchy.Omacatch
+MimeType=x-scheme-handler/omacatch;

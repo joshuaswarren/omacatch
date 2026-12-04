@@ -52,6 +52,11 @@ source = /usr/share/omacatch/hypr/omacatch-float.conf
 | `Esc` | back / dismiss / save-and-close capture |
 | `/` | focus search |
 | `Ctrl+N` | new note |
+| `Ctrl+P` | toggle the live Markdown preview split |
+| `Ctrl+H` | version history for the open note |
+| `Ctrl+S` | save the current filter as a workspace |
+| `Ctrl+1..9` | apply the Nth saved workspace |
+| `Ctrl+Enter` | run the selected action on the open note |
 | `f` | flag note |
 | `e` | archive note |
 | `Delete` | trash note |
@@ -59,6 +64,26 @@ source = /usr/share/omacatch/hypr/omacatch-float.conf
 
 Both global keys are free in Omarchy's current defaults (verified against the
 upstream bindings); the snippets install opt-in and touch nothing else.
+
+## Actions
+
+An action is a named sequence of steps — clipboard, file export, open URL,
+shell, Python script (both with a safe timeout), and archive/trash/tag
+effects — with templates (`[[title]]`, `[[body]]`, `[[line|1]]`, `[[date]]`,
+`[[tags]]`). Every run lands in a persisted run log with per-step results.
+
+## URL scheme
+
+```
+omacatch://create?text=...        # ||clipboard|| reads the Wayland clipboard
+omacatch://open
+omacatch://append?id=...&text=...
+omacatch://prepend?id=...&text=...
+omacatch://search?query=...
+omacatch://runAction?id=...&text=...
+```
+
+The desktop entry registers the handler; the CLI also accepts a URL directly.
 
 ## CLI
 

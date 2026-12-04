@@ -17,6 +17,7 @@ class Editor(Gtk.Box):
         self.store = store
         self.note_id: str | None = None
         self._loading = False
+        self.preview = None  # set by MainWindow when the preview pane exists
 
         self.buffer = Gtk.TextBuffer()
         self.view = Gtk.TextView(buffer=self.buffer, wrap_mode=Gtk.WrapMode.WORD_CHAR,
@@ -43,6 +44,8 @@ class Editor(Gtk.Box):
             return
         # The contract: commit before the signal returns. No debounce.
         self.store.save_content(self.note_id, self._text())
+        if self.preview is not None and self.preview.get_visible():
+            self.preview.show_markdown(self._text())
 
     def _on_unmap(self, *_):
         if self.note_id is not None:

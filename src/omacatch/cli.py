@@ -34,6 +34,19 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("open", help="open the main window")
 
     args = ap.parse_args(argv)
+
+    raw = argv[0] if argv is not None else None
+    if raw and raw.startswith("omacatch://"):
+        from . import urlhandler
+        from .paths import db_path as _db
+
+        store = Store(_db())
+        try:
+            print(urlhandler.apply(store, urlhandler.parse(raw)))
+            return 0
+        finally:
+            store.close()
+
     store = Store(db_path())
     try:
         if args.cmd == "add":
