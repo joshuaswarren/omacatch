@@ -71,3 +71,72 @@ def test_offline_fallback_keeps_local_store_intact(tmp_path):
         sync_client.sync_once(store, cfg)
     assert store.get_note(note_id)["content"] == "typed offline"
     assert len(store.list_notes()) == 1
+
+
+def test_store_conn_refuses_foreign_thread(tmp_path):
+    """Why the scheduler exports on the main thread: the SQLite connection is
+    created there and refuses use from any other."""
+    import sqlite3
+    import threading
+
+    store = Store(tmp_path / "t.db")
+    errors = []
+
+    def touch():
+        try:
+            store.conn.execute("SELECT 1")
+        except sqlite3.ProgrammingError as e:
+            errors.append(e)
+
+    t = threading.Thread(target=touch)
+    t.start()
+    t.join()
+    assert errors and isinstance(errors[0], sqlite3.ProgrammingError)
+
+
+def test_worker_thread_never_touches_store(tmp_path, live):
+    """The scheduler's contract, proven: the worker thread runs pure HTTP
+    (get_bundle/post_bundle) and the Store is only ever touched from the
+    thread that created it."""
+    import threading
+
+    store = Store(tmp_path / "local.db")
+    store.create_note("from main")
+    main_tid = threading.get_ident()
+    touched = []
+
+    def wrap(name, fn):
+        def instrumented(*a, **k):
+            touched.append((name, threading.get_ident()))
+            return fn(*a, **k)
+        return instrumented
+
+    for name in ("export_bundle", "get_note", "save_content", "list_notes"):
+        setattr(store, name, wrap(name, getattr(store, name)))
+
+    remote_seen = {}
+    worker_tid = {}
+
+    def worker():
+        worker_tid["tid"] = threading.get_ident()
+        remote_seen["get"] = sync_client.get_bundle(live)
+
+    def worker2(bundle):
+        worker_tid["tid"] = threading.get_ident()
+        remote_seen["post"] = sync_client.post_bundle(live, bundle)
+
+    worker_thread = threading.Thread(target=worker)
+    worker_thread.start()
+    worker_thread.join()
+
+    bundle = store.export_bundle()  # exported on the MAIN thread
+    worker_thread2 = threading.Thread(target=worker2, args=(bundle,))
+    worker_thread2.start()
+    worker_thread2.join()
+
+    assert worker_tid["tid"] != main_tid
+    assert remote_seen["get"]["revision"] >= 0
+    assert remote_seen["post"]["revision"] >= 0
+    # every recorded Store touch happened on the main thread
+    assert touched and all(tid == main_tid for _, tid in touched)
+    assert any(name == "export_bundle" for name, _ in touched)

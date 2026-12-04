@@ -131,27 +131,38 @@ class SyncScheduler:
 
         from . import sync_client
 
+        # Store lives on the main thread (sqlite check_same_thread): export
+        # HERE, run ONLY pure HTTP on the worker, merge back on the main loop.
+        local_bundle = self.store.export_bundle()
+
         def work():
             try:
                 if what == "push":
-                    result = sync_client.push_once(self.store, self.cfg)
+                    bundle = sync_client.post_bundle(self.cfg, local_bundle)
                 else:
-                    result = sync_client.pull_once(self.store, self.cfg)
-                GLib.idle_add(self._done, None, result)
-            except Exception as e:  # offline is normal, never fatal
-                GLib.idle_add(self._done, e, None)
+                    bundle = sync_client.get_bundle(self.cfg)
+                GLib.idle_add(self._apply, None, bundle, what)
+            except Exception as e:  # unreachable service is normal, never fatal
+                GLib.idle_add(self._apply, e, None, what)
 
         self._worker = threading.Thread(target=work, daemon=True)
         self._worker.start()
 
-    def _done(self, error, result) -> bool:
+    def _apply(self, error, bundle, what: str) -> bool:
         self._worker = None
+        from . import sync as syncmod
+
         if error is not None:
             self.window.note(f"sync: {error}")
-        elif result:
-            summary = (result.get("summary") or {}).get("conflicted")
-            if summary:
-                self.window.note(f"sync: {summary} conflict copies arrived")
+            return False
+        summary = syncmod.merge_into(self.store, bundle)
+        if summary.get("created") or summary.get("updated") or summary.get("conflicted"):
+            self.list.reload(self.list.search.get_text())
+            if self.current_note_id:
+                self.open_note(self.current_note_id)
+        conflicted = summary.get("conflicted")
+        if conflicted:
+            self.window.note(f"sync: {conflicted} conflict copies arrived")
         return False  # one-shot idle callback
 
 

@@ -53,6 +53,28 @@ def _server_counts(headers: dict) -> dict:
             "conflicted": int(headers.get("X-Merge-Conflicted", 0))}
 
 
+def get_bundle(cfg: dict) -> dict:
+    """Pure HTTP GET: the current service bundle. Never touches a Store, so
+    it is safe from any thread (the caller merges on its own thread)."""
+    url = cfg["url"].rstrip("/") + "/v1/sync"
+    token = _load_token(cfg["token_file"])
+    status, bundle, _headers = _request(url, token)
+    if status != 200 or not bundle:
+        raise SyncOffline(f"unexpected GET status {status}")
+    return bundle
+
+
+def post_bundle(cfg: dict, bundle: dict) -> dict:
+    """Pure HTTP POST: upload one bundle, return the merged one. Never
+    touches a Store."""
+    url = cfg["url"].rstrip("/") + "/v1/sync"
+    token = _load_token(cfg["token_file"])
+    status, merged, _headers = _request(url, token, body=bundle)
+    if status != 200 or not merged:
+        raise SyncOffline(f"unexpected POST status {status}")
+    return merged
+
+
 def pull_once(store: Store, cfg: dict) -> dict:
     """GET the service bundle and merge it into the local store."""
     url = cfg["url"].rstrip("/") + "/v1/sync"

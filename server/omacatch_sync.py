@@ -129,6 +129,33 @@ def _conflict_title(content: str, now: datetime.datetime) -> str:
     return f"{base} (conflict {now.strftime('%Y-%m-%d %H:%M:%S')})"
 
 
+def validate_bundle(incoming) -> str | None:
+    """A clean 400 message for anything that would crash the merge later:
+    wrong format, non-dict rows, missing ids, non-string content, non-numeric
+    modified timestamps."""
+    if not isinstance(incoming, dict):
+        return "body must be a JSON object"
+    if incoming.get("format") != FORMAT:
+        return "body must be an omacatch-sync/1 bundle"
+    if not isinstance(incoming.get("notes"), list):
+        return "notes must be a list"
+    for row in incoming["notes"]:
+        if not isinstance(row, dict):
+            return "each note must be an object"
+        if not isinstance(row.get("id"), str) or not row["id"]:
+            return "each note needs a string id"
+        if not isinstance(row.get("content"), str):
+            return "each note needs string content"
+        modified = row.get("modified")
+        if modified is not None and not isinstance(modified, (int, float)):
+            return "note modified must be a number"
+    if not isinstance(incoming.get("tags", []), list) or \
+            not isinstance(incoming.get("note_tags", []), list) or \
+            not isinstance(incoming.get("workspaces", []), list):
+        return "tags, note_tags and workspaces must be lists"
+    return None
+
+
 class BundleStore:
     """The stored bundle + revision, persisted atomically on every change."""
 
@@ -181,7 +208,7 @@ class SyncHandler(BaseHTTPRequestHandler):
 
     def log_message(self, format, *args):  # noqa: A002 - stdlib signature; quiet by default (systemd journal)
         if os.environ.get("OMACATCH_SYNC_VERBOSE"):
-            super().log_message(fmt, *args)
+            super().log_message(format, *args)
 
     def _authorized(self) -> bool:
         header = self.headers.get("Authorization", "")
@@ -226,7 +253,12 @@ class SyncHandler(BaseHTTPRequestHandler):
         if self.path.split("?")[0] != "/v1/sync":
             self.send_error(404)
             return
-        length = int(self.headers.get("Content-Length") or 0)
+        raw_length = self.headers.get("Content-Length")
+        try:
+            length = int(raw_length or 0)
+        except ValueError:
+            self.send_error(400, "invalid Content-Length")
+            return
         if length <= 0 or length > MAX_BODY:
             self.send_error(400 if length <= MAX_BODY else 413)
             return
@@ -235,8 +267,9 @@ class SyncHandler(BaseHTTPRequestHandler):
         except ValueError:
             self.send_error(400, "invalid JSON")
             return
-        if incoming.get("format") != FORMAT or not isinstance(incoming.get("notes"), list):
-            self.send_error(400, "body must be an omacatch-sync/1 bundle")
+        error = validate_bundle(incoming)
+        if error:
+            self.send_error(400, error)
             return
         merged, summary = self.store.merge(incoming)
         body = json.dumps(merged).encode()
