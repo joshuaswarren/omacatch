@@ -1,0 +1,21 @@
+[package]
+name = "omacatch-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Omacatch note engine: in-memory notes, an fsynced edit journal, prefix search and tailnet sync, with no GUI dependency."
+
+[lib]
+name = "omacatch_core"
+
+[[bin]]
+name = "omacatch-bench"
+path = "src/bin/bench.rs"
+
+[dependencies]
+crc32fast.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
+getrandom.workspace = true
