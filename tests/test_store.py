@@ -78,3 +78,28 @@ def test_search_fts_follows_content(tmp_path):
     assert store.search("") == []
     store.delete_note(a)
     assert store.search("fox")[0]["id"] == b
+
+
+def test_search_is_quote_safe(tmp_path):
+    store = Store(tmp_path / "t.db")
+    store.create_note('say "hello" aloud')
+    # embedded quote must not raise or terminate the token
+    hits = store.search('say "hello"')
+    assert len(hits) == 1
+    # an FTS operator smuggled inside a token stays literal, not logic
+    assert store.search('hello"OR"aloud') == []
+    # quoted tokens AND together; no note holds all three, so nothing matches
+    assert store.search('hello OR aloud') == []
+    store.create_note("hello there")
+    assert len(store.search("hello")) == 2
+
+
+def test_rename_tag_collision(tmp_path):
+    store = Store(tmp_path / "t.db")
+    a = store.create_note("a")
+    store.add_tag(a, "work")
+    store.add_tag(a, "home")
+    assert store.rename_tag("home", "work") is False
+    assert store.note_tags(a) == ["home", "work"]
+    assert store.rename_tag("home", "job") is True
+    assert store.note_tags(a) == ["job", "work"]

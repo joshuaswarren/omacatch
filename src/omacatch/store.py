@@ -212,8 +212,13 @@ class Store:
             "SELECT t.name FROM tags t JOIN note_tags nt ON nt.tag_id = t.id"
             " WHERE nt.note_id = ? ORDER BY t.name", (note_id,)).fetchall()]
 
-    def rename_tag(self, old: str, new: str) -> None:
+    def rename_tag(self, old: str, new: str) -> bool:
+        """Rename a tag; returns False (and changes nothing) if `new` exists."""
+        row = self.conn.execute("SELECT id FROM tags WHERE name = ?", (new,)).fetchone()
+        if row is not None:
+            return False
         self.conn.execute("UPDATE tags SET name = ? WHERE name = ?", (new, old))
+        return True
 
     def all_tags(self) -> list[dict]:
         return [dict(r) for r in self.conn.execute(
@@ -253,12 +258,13 @@ class Store:
         """FTS5 match; every token matches as a prefix ("fox" finds "foxes").
 
         Empty query returns nothing rather than everything. Tokens are quoted
-        so user input cannot inject FTS syntax.
+        with embedded quotes doubled, so user input can neither terminate the
+        string nor inject FTS operators (a token containing OR stays literal).
         """
         tokens = query.split()
         if not tokens:
             return []
-        match = " ".join(f'"{t}"*' for t in tokens)
+        match = " ".join(f'"{t.replace(chr(34), chr(34) * 2)}"*' for t in tokens)
         rows = self.conn.execute(
             "SELECT n.* FROM notes_fts f JOIN notes n ON n.rowid = f.rowid"
             " WHERE notes_fts MATCH ? ORDER BY rank LIMIT ?",

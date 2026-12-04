@@ -128,6 +128,12 @@ class MainWindow(Gtk.ApplicationWindow):
             if note_id:
                 self.open_note(note_id)
             return True
+        if name == "Escape":
+            self.list.listbox.select_row(None)
+            return True
+        if name == "slash" and not ctrl:
+            self.list.search.grab_focus()
+            return True
         if name == "f":
             note_id = self.list.current_note_id()
             if note_id:
