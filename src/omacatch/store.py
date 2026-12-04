@@ -385,6 +385,25 @@ class Store:
             " ON CONFLICT(id) DO UPDATE SET last_synced = excluded.last_synced",
             (note_id, last_synced))
 
+    def purge_empty_notes(self, keep_id: str | None = None) -> int:
+        """Delete never-typed notes (empty content), keeping `keep_id`.
+        Returns the number removed."""
+        cur = self.conn.execute(
+            "DELETE FROM notes WHERE TRIM(content, ' \n\t\r') = ''"
+            " AND id != COALESCE(?, '')",
+            (keep_id,))
+        return cur.rowcount
+
+    def latest_active(self) -> dict | None:
+        """The most recently touched note (any folder), None when empty."""
+        row = self.conn.execute(
+            "SELECT * FROM notes ORDER BY accessed DESC LIMIT 1").fetchone()
+        return dict(row) if row else None
+
+    def set_accessed(self, note_id: str, when: float) -> None:
+        self.conn.execute("UPDATE notes SET accessed = ? WHERE id = ?",
+                          (when, note_id))
+
     # -- search ----------------------------------------------------------
 
     def search(self, query: str, limit: int = 100) -> list[dict]:

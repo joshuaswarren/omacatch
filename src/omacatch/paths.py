@@ -33,3 +33,19 @@ def sync_config() -> dict | None:
     if cfg.get("url") and cfg.get("token_file"):
         return cfg
     return None
+
+
+def save_config(update: dict) -> dict:
+    """Merge `update` into the existing config (deep for known sections)."""
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    p = CONFIG_DIR / "config.json"
+    cfg = load_config()
+    for key, value in update.items():
+        if isinstance(value, dict) and isinstance(cfg.get(key), dict):
+            cfg[key].update(value)
+        else:
+            cfg[key] = value
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cfg, indent=2) + "\n")
+    os.replace(tmp, p)
+    return cfg
