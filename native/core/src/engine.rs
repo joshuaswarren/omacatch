@@ -58,6 +58,10 @@ pub struct Core {
     batch: Vec<u8>,
     order: Option<Vec<u32>>,
     pub counters: Arc<Counters>,
+    /// The note the editor shows. A sync merge never rewrites it behind the editor's back: the
+    /// remote text waits in `incoming` until the editor adopts it (see `sync::adopt`).
+    pub open: Option<String>,
+    pub incoming: Option<crate::sync::Incoming>,
 }
 
 impl Core {
@@ -159,7 +163,15 @@ impl Engine {
     pub fn open(dir: &Path) -> std::io::Result<Engine> {
         let loaded = Disk::open(dir)?;
         let counters = Arc::new(Counters::default());
-        let mut core = Core { state: loaded.state, index: Index::default(), batch: Vec::new(), order: None, counters: counters.clone() };
+        let mut core = Core {
+            state: loaded.state,
+            index: Index::default(),
+            batch: Vec::new(),
+            order: None,
+            counters: counters.clone(),
+            open: None,
+            incoming: None,
+        };
         core.index.mark_all(&core.state);
         let journal_len = loaded.disk.journal_len;
         let (wtx, wrx) = mpsc::channel();

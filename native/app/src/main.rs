@@ -21,7 +21,7 @@ use omacatch_core::config;
 use omacatch_core::engine::Engine;
 use omacatch_core::launch::{self, Timeout};
 use omacatch_core::model::{Note, Op, now};
-use omacatch_core::net;
+use omacatch_core::{net, sync};
 
 const APP_ID: &str = "com.omarchy.Omacatch";
 
@@ -156,20 +156,10 @@ fn build(app: &adw::Application, engine: Arc<Engine>) -> Rc<Ui> {
     let window = adw::ApplicationWindow::builder().application(app).title("Omacatch").default_width(1000).default_height(700).content(&root).build();
     let theme = theme::install(&gtk::prelude::WidgetExt::display(&window), ui_cfg.clone());
 
+    let (sync_tx, sync_rx) = async_channel::unbounded::<net::Event>();
     let syncer = config::sync_config(&cfg).map(|sc| {
-        let (tx, rx) = async_channel::unbounded();
-        let label = sync_state.clone();
-        glib::spawn_future_local(async move {
-            while let Ok(ev) = rx.recv().await {
-                label.set_label(match ev {
-                    net::Event::Synced(s) if s.conflicted > 0 => "synced, conflict kept as a copy",
-                    net::Event::Synced(_) | net::Event::Unchanged => "synced",
-                    net::Event::Offline(_) => "cannot reach sync service",
-                });
-            }
-        });
         net::Syncer::start(engine.clone(), sc, move |ev| {
-            let _ = tx.send_blocking(ev);
+            let _ = sync_tx.send_blocking(ev);
         })
     });
 
@@ -186,6 +176,21 @@ fn build(app: &adw::Application, engine: Arc<Engine>) -> Rc<Ui> {
         _theme: theme,
     });
     wire(&ui, &new_btn);
+    let u = ui.clone();
+    glib::spawn_future_local(async move {
+        while let Ok(ev) = sync_rx.recv().await {
+            sync_state.set_label(match &ev {
+                net::Event::Synced(s) if s.conflicted > 0 => "synced, conflict kept as a copy",
+                net::Event::Synced(_) | net::Event::Unchanged => "synced",
+                net::Event::Offline(_) => "cannot reach sync service",
+            });
+            if let net::Event::Synced(s) = ev
+                && s.open_changed
+            {
+                adopt_incoming(&u);
+            }
+        }
+    });
     ui
 }
 
@@ -253,10 +258,39 @@ fn reactivate(ui: &Rc<Ui>, reply: Option<(UnixStream, u128)>) {
 
 type Reply = (UnixStream, u128, Instant, Duration);
 
+/// Remote text arrived for the note on screen: put it in the buffer first, then let the store
+/// apply it, so every edit the store receives was made against text the editor showed. If the
+/// buffer holds text the store had not seen at merge time (or both sides edited), that text is
+/// kept as a conflict copy.
+fn adopt_incoming(ui: &Rc<Ui>) {
+    let (tx, rx) = async_channel::bounded(1);
+    ui.engine.exec(move |c| {
+        let _ = tx.send_blocking(c.incoming.take());
+    });
+    let u = ui.clone();
+    glib::spawn_future_local(async move {
+        let Ok(Some(inc)) = rx.recv().await else { return };
+        if u.note.borrow().as_deref() != Some(inc.id.as_str()) {
+            return; // the editor moved to another note; the next pull merges it normally
+        }
+        let (start, end) = u.buffer.bounds();
+        let text = u.buffer.text(&start, &end, true).to_string();
+        let keep = (inc.conflict || text != inc.local_at_merge).then_some(text);
+        let cursor = u.buffer.cursor_position();
+        u.loading.set(true);
+        u.buffer.set_text(&inc.content);
+        u.loading.set(false);
+        u.buffer.place_cursor(&u.buffer.iter_at_offset(cursor.min(u.buffer.char_count())));
+        u.engine.exec(move |c| sync::adopt(c, &inc, keep));
+    });
+}
+
 fn open_launched(ui: &Rc<Ui>, timeout: Timeout, reply: Option<Reply>) {
     let (tx, rx) = async_channel::bounded::<Note>(1);
     ui.engine.exec(move |c| {
-        let _ = tx.send_blocking(c.launch(timeout));
+        let note = c.launch(timeout);
+        c.open = Some(note.id.clone());
+        let _ = tx.send_blocking(note);
     });
     let u = ui.clone();
     glib::spawn_future_local(async move {

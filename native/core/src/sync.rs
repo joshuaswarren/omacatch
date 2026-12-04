@@ -86,12 +86,38 @@ pub struct Summary {
     pub created: u32,
     pub updated: u32,
     pub conflicted: u32,
+    /// The note open in the editor has remote text waiting in `Core::incoming`.
+    pub open_changed: bool,
+}
+
+/// Remote text for the open note, held until the editor adopts it on its own thread, so no
+/// offset-based edit is ever applied to text the editor has not seen.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Incoming {
+    pub id: String,
+    pub content: String,
+    pub modified: f64,
+    /// The stored text when the merge ran; an editor buffer that differs has local edits.
+    pub local_at_merge: String,
+    /// Both sides moved: the editor's text must be kept as a conflict copy.
+    pub conflict: bool,
 }
 
 impl Summary {
     pub fn changed(&self) -> bool {
-        self.created + self.updated + self.conflicted > 0
+        self.created + self.updated + self.conflicted > 0 || self.open_changed
     }
+}
+
+/// The editor adopts remote text for the note it shows, after putting that text in its buffer.
+/// `keep` is the editor's own text when it must survive as a conflict copy.
+pub fn adopt(core: &mut Core, incoming: &Incoming, keep: Option<String>) {
+    let Some(local) = core.state.get(&incoming.id).cloned() else { return };
+    if let Some(text) = keep {
+        conflict_copy(core, &local, &text, local.modified);
+    }
+    core.apply(Op::Replace { id: incoming.id.clone(), at: incoming.modified, content: incoming.content.clone() });
+    core.apply(Op::Synced { id: incoming.id.clone(), at: incoming.modified });
 }
 
 /// The whole store as a bundle, plus `(id, modified)` of every note in it.
@@ -179,19 +205,32 @@ pub fn merge(core: &mut Core, remote: &Bundle, pushed: &[(String, f64)]) -> Summ
         if !remote_moved {
             continue;
         }
-        if !local_moved {
-            core.apply(Op::Replace { id: r.id.clone(), at: now(), content: r.content.clone() });
-            core.apply(Op::Synced { id: r.id.clone(), at: shared });
+        let remote_wins = local_moved && (r.modified, r.id.as_str()) > (local.modified, local.id.as_str());
+        if core.open.as_deref() == Some(r.id.as_str()) && (!local_moved || remote_wins) {
+            core.incoming = Some(Incoming {
+                id: r.id.clone(),
+                content: r.content.clone(),
+                modified: r.modified,
+                local_at_merge: local.content.clone(),
+                conflict: remote_wins,
+            });
+            sum.open_changed = true;
             sum.updated += 1;
             continue;
         }
-        let remote_wins = (r.modified, r.id.as_str()) > (local.modified, local.id.as_str());
+        if !local_moved {
+            // the adopted version keeps its own time, so it matches the watermark
+            core.apply(Op::Replace { id: r.id.clone(), at: r.modified, content: r.content.clone() });
+            core.apply(Op::Synced { id: r.id.clone(), at: r.modified });
+            sum.updated += 1;
+            continue;
+        }
         let (loser_text, loser_modified) =
             if remote_wins { (local.content.as_str(), local.modified) } else { (r.content.as_str(), r.modified) };
         conflict_copy(core, &local, loser_text, loser_modified);
         sum.conflicted += 1;
         if remote_wins {
-            core.apply(Op::Replace { id: r.id.clone(), at: now(), content: r.content.clone() });
+            core.apply(Op::Replace { id: r.id.clone(), at: r.modified, content: r.content.clone() });
             sum.updated += 1;
         }
         core.apply(Op::Synced { id: r.id.clone(), at: shared });
@@ -280,7 +319,7 @@ mod tests {
         e.call(move |c| merge(c, &b, &[]));
         e.op(Op::Replace { id: "a".into(), at: 20.0, content: "local edit".into() });
         let b = bundle(vec![wire("a", "remote edit", 4e9)]);
-        assert_eq!(e.call(move |c| merge(c, &b, &[])), Summary { created: 0, updated: 1, conflicted: 1 });
+        assert_eq!(e.call(move |c| merge(c, &b, &[])), Summary { updated: 1, conflicted: 1, ..Default::default() });
         let texts = e.call(|c| c.state.notes().map(|(_, n)| n.content.clone()).collect::<Vec<_>>());
         assert!(texts.contains(&"remote edit".to_string()));
         let copy = texts.iter().find(|t| t.starts_with("local edit (conflict ")).unwrap_or_else(|| panic!("{texts:?}"));
@@ -311,6 +350,40 @@ mod tests {
         let b = bundle(vec![wire("a", "other device", 20.0)]);
         assert_eq!(e.call(move |c| merge(c, &b, &[])), Summary { updated: 1, ..Default::default() });
         assert_eq!(count(&e), 1);
+    }
+
+    #[test]
+    fn an_adopted_remote_version_keeps_its_time_so_the_next_remote_edit_is_not_a_conflict() {
+        let e = engine();
+        let b = bundle(vec![wire("a", "base", 10.0)]);
+        e.call(move |c| merge(c, &b, &[]));
+        let b = bundle(vec![wire("a", "edit one", 20.0)]);
+        e.call(move |c| merge(c, &b, &[]));
+        assert_eq!(e.call(|c| c.note("a").unwrap().modified), 20.0, "remote time, not receive time");
+        let b = bundle(vec![wire("a", "edit two", 30.0)]);
+        assert_eq!(e.call(move |c| merge(c, &b, &[])), Summary { updated: 1, ..Default::default() });
+        assert_eq!(count(&e), 1);
+    }
+
+    #[test]
+    fn remote_text_for_the_open_note_waits_for_the_editor() {
+        let e = engine();
+        let b = bundle(vec![wire("a", "base", 10.0)]);
+        e.call(move |c| merge(c, &b, &[]));
+        e.call(|c| c.open = Some("a".into()));
+        let b = bundle(vec![wire("a", "remote", 20.0)]);
+        let sum = e.call(move |c| merge(c, &b, &[]));
+        assert!(sum.open_changed);
+        assert_eq!(e.call(|c| c.note("a").unwrap().content.clone()), "base", "the store did not move under the editor");
+
+        // the editor had typed meanwhile: its text survives as a copy, then the remote text lands
+        let incoming = e.call(|c| c.incoming.take()).unwrap();
+        assert_eq!(incoming.local_at_merge, "base");
+        e.call(move |c| adopt(c, &incoming, Some("base plus typing".into())));
+        let texts = e.call(|c| c.state.notes().map(|(_, n)| n.content.clone()).collect::<Vec<_>>());
+        assert!(texts.contains(&"remote".to_string()), "{texts:?}");
+        assert!(texts.iter().any(|t| t.ends_with("\n\nbase plus typing")), "{texts:?}");
+        assert_eq!(e.call(|c| c.note("a").unwrap().synced), Some(20.0));
     }
 
     #[test]

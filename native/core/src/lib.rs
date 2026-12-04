@@ -9,3 +9,4 @@ pub mod launch;
 pub mod model;
 pub mod net;
 pub mod sync;
+pub mod theme;

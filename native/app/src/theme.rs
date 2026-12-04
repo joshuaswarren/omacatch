@@ -7,30 +7,6 @@ use std::path::PathBuf;
 use gtk::{gdk, gio, prelude::*};
 use omacatch_core::config::expand;
 
-/// Tokyo Night dark: the fallback when no theme file exists, so the app never renders unstyled.
-const FALLBACK: [(&str, &str); 20] = [
-    ("mode", "dark"),
-    ("background", "#1a1b26"),
-    ("dark_background", "#16161e"),
-    ("darker_background", "#101014"),
-    ("lighter_background", "#24283b"),
-    ("foreground", "#c0caf5"),
-    ("dark_foreground", "#a9b1d6"),
-    ("light_foreground", "#d5daf0"),
-    ("bright_foreground", "#e0e6ff"),
-    ("muted", "#565f89"),
-    ("accent", "#7aa2f7"),
-    ("selection", "#33467c"),
-    ("red", "#f7768e"),
-    ("green", "#9ece6a"),
-    ("yellow", "#e0af68"),
-    ("blue", "#7aa2f7"),
-    ("magenta", "#bb9af7"),
-    ("cyan", "#7dcfff"),
-    ("orange", "#ff9e64"),
-    ("brown", "#c0a182"),
-];
-
 const CSS: &str = "
 window, .main { background: @background; color: @foreground; }
 headerbar { background: @background; color: @foreground; border-bottom: 1px solid @darker_background; box-shadow: none; }
@@ -56,21 +32,9 @@ pub fn theme_path() -> PathBuf {
     if state.exists() { state } else { expand("~/.config/omarchy/current/theme/colors.toml") }
 }
 
-/// `name = "value"` lines of the known tokens; missing tokens fall back, so partial themes work.
+/// The current theme's tokens (fallbacks for anything missing or unreadable).
 pub fn load_colors() -> BTreeMap<String, String> {
-    let mut colors: BTreeMap<String, String> = FALLBACK.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-    if let Ok(text) = std::fs::read_to_string(theme_path()) {
-        for line in text.lines() {
-            let Some((k, v)) = line.split_once('=') else { continue };
-            let (k, v) = (k.trim(), v.split('#').next().unwrap_or("").trim());
-            let v = v.trim_matches(|c| c == '"' || c == '\'');
-            // a value is a color or the mode word: nothing that could break out of the CSS
-            if colors.contains_key(k) && !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '#' || c == '_') {
-                colors.insert(k.to_string(), v.to_string());
-            }
-        }
-    }
-    colors
+    omacatch_core::theme::parse_colors(&std::fs::read_to_string(theme_path()).unwrap_or_default())
 }
 
 pub fn css(colors: &BTreeMap<String, String>, ui: &serde_json::Map<String, serde_json::Value>) -> String {

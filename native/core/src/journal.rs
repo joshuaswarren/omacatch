@@ -233,7 +233,12 @@ pub struct Disk {
     dir: PathBuf,
     pub generation: u64,
     journal: File,
+    /// Bytes known to be written and synced: the rollback point for a failed append.
     pub journal_len: u64,
+    /// Tests: fail the next append after writing this many bytes (`usize::MAX`: after the
+    /// write, at the sync).
+    #[cfg(test)]
+    pub fail_next: Option<usize>,
 }
 
 pub struct Loaded {
@@ -274,17 +279,48 @@ impl Disk {
         let journal = OpenOptions::new().create(true).append(true).open(&jpath)?;
         Ok(Loaded {
             state,
-            disk: Disk { dir: dir.to_path_buf(), generation, journal, journal_len: valid as u64 },
+            disk: Disk {
+                dir: dir.to_path_buf(),
+                generation,
+                journal,
+                journal_len: valid as u64,
+                #[cfg(test)]
+                fail_next: None,
+            },
             ops_replayed: replayed,
         })
     }
 
     /// Append framed records and make them durable before returning.
+    /// Append framed records and make them durable before returning. On any failure the file
+    /// is cut back to the last durable length, so a retry never lands after a torn prefix and
+    /// never duplicates records that were written but not synced.
     pub fn append(&mut self, framed: &[u8]) -> io::Result<()> {
+        match self.write_and_sync(framed) {
+            Ok(()) => {
+                self.journal_len += framed.len() as u64;
+                Ok(())
+            }
+            Err(e) => {
+                self.journal.set_len(self.journal_len)?;
+                self.journal.sync_data()?;
+                Err(e)
+            }
+        }
+    }
+
+    fn write_and_sync(&mut self, framed: &[u8]) -> io::Result<()> {
+        #[cfg(test)]
+        if let Some(n) = self.fail_next.take() {
+            if n == usize::MAX {
+                self.journal.write_all(framed)?;
+            } else {
+                self.journal.write_all(&framed[..n.min(framed.len())])?;
+            }
+            return Err(io::Error::other("injected failure"));
+        }
         self.journal.write_all(framed)?;
-        self.journal.sync_data()?;
-        self.journal_len += framed.len() as u64;
-        Ok(())
+        self.journal.sync_data()
     }
 
     /// Write `body` (from `snapshot_body`) as snapshot G+1 and switch to an empty journal.
@@ -429,6 +465,24 @@ mod tests {
         assert_eq!(loaded.state.get("a").unwrap().content, "kept");
         let len = std::fs::metadata(dir.join("journal-0")).unwrap().len();
         assert_eq!(len, loaded.disk.journal_len, "torn bytes were truncated");
+    }
+
+    #[test]
+    fn a_failed_append_rolls_back_so_the_retry_lands_once_and_cleanly() {
+        for fail_at in [5, usize::MAX] {
+            let dir = tmp();
+            let Loaded { mut state, mut disk, .. } = Disk::open(&dir).unwrap();
+            write(&mut disk, &mut state, Op::Create { id: "a".into(), at: 1.0, folder: Folder::Inbox });
+            let op = Op::Splice { id: "a".into(), at: 2.0, pos: 0, del: 0, text: "hello".into() };
+            let mut b = Vec::new();
+            frame(&op, &mut b);
+            disk.fail_next = Some(fail_at);
+            assert!(disk.append(&b).is_err());
+            disk.append(&b).unwrap(); // the retry
+            let loaded = Disk::open(&dir).unwrap();
+            assert_eq!(loaded.state.get("a").unwrap().content, "hello", "fail_at {fail_at}");
+            assert_eq!(loaded.ops_replayed, 2, "fail_at {fail_at}");
+        }
     }
 
     #[test]
