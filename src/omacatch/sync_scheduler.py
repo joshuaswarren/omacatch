@@ -24,11 +24,15 @@ class SyncScheduler:
     PULL_INTERVAL_MS = 5000
 
     def __init__(self, store, cfg, on_state, glib,
-                 push_debounce_ms=None, pull_interval_ms=None):
+                 push_debounce_ms=None, pull_interval_ms=None,
+                 export_bundle=None):
         self.store = store
         self.cfg = cfg
         self._on_state = on_state
         self._glib = glib  # required: real GLib or a headless fake
+        # None exports on the main thread (legacy); when set, the export runs
+        # inside the worker on its own connection.
+        self._export = export_bundle
         self.PUSH_DEBOUNCE_MS = push_debounce_ms or self.PUSH_DEBOUNCE_MS
         self.PULL_INTERVAL_MS = pull_interval_ms or self.PULL_INTERVAL_MS
         self._push_source = None
@@ -93,14 +97,20 @@ class SyncScheduler:
             return  # one flight at a time; the next tick catches up
         from . import sync_client
 
-        # Store lives on the main thread (sqlite check_same_thread): export
-        # HERE, run ONLY pure HTTP on the worker, merge back on the main loop.
-        local_bundle = self.store.export_bundle()
+        if self._export is not None:
+            export = self._export  # runs inside the worker on its own connection
+            local_bundle = None
+        else:
+            # Store lives on the main thread (sqlite check_same_thread):
+            # export HERE and only for a push; a pull has nothing to send.
+            local_bundle = self.store.export_bundle() if what == "push" else None
+            export = None
 
         def work():
             try:
                 if what == "push":
-                    bundle = sync_client.post_bundle(self.cfg, local_bundle)
+                    payload = local_bundle if export is None else export()
+                    bundle = sync_client.post_bundle(self.cfg, payload)
                     self._dirty = False  # uploaded; pending edits are out
                 else:
                     bundle = sync_client.get_bundle(self.cfg)

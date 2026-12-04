@@ -205,6 +205,7 @@ class Editor(Gtk.Box):
                                  top_margin=6, bottom_margin=6)
         self.view.set_vexpand(True)
         self.styler = MarkdownStyler(self.buffer)
+        self._aux_source = None
         self.buffer.connect("changed", self._on_changed)
 
         scrolled = Gtk.ScrolledWindow()
@@ -228,7 +229,7 @@ class Editor(Gtk.Box):
         self.view.grab_focus()
         end = self.buffer.get_end_iter()
         self.buffer.place_cursor(end)
-        self.store.touch_accessed(note_id)
+        self.store.touch_accessed_async(note_id)
         self.styler.apply()
 
     def apply_font(self, family: str | None, size: int | None,
@@ -257,16 +258,27 @@ class Editor(Gtk.Box):
     def _on_changed(self, buffer: Gtk.TextBuffer) -> None:
         if self._loading or self.note_id is None:
             return
-        # The contract: commit before the signal returns. No debounce.
-        self.store.save_content(self.note_id, self._text())
+        # The contract: every buffer state commits, in order. The WriteQueue
+        # owns the fsync so the main thread never blocks on one.
+        text = self._text()
+        self.store.save_content_async(self.note_id, text)
         if self.on_save:
             self.on_save()
-        if self.preview is not None and self.preview.get_visible():
-            self.preview.show_markdown(self._text())
-        if self.on_counts:
-            self.on_counts(self._text())
+        # The O(n) views (word counts, live preview) debounce to once per
+        # typing pause instead of per keystroke.
+        if self._aux_source is None:
+            self._aux_source = GLib.timeout_add(150, self._update_aux)
         if self._style_source is None:
             self._style_source = GLib.timeout_add(400, self._apply_style)
+
+    def _update_aux(self) -> bool:
+        self._aux_source = None
+        text = self._text()
+        if self.preview is not None and self.preview.get_visible():
+            self.preview.show_markdown(text)
+        if self.on_counts:
+            self.on_counts(text)
+        return False
 
     def _apply_style(self) -> bool:
         self._style_source = None
@@ -297,7 +309,7 @@ class Editor(Gtk.Box):
 
     def _on_unmap(self, *_):
         if self.note_id is not None:
-            self.store.snapshot(self.note_id)
+            self.store.snapshot_async(self.note_id)
 
     def _text(self) -> str:
         start, end = self.buffer.get_bounds()

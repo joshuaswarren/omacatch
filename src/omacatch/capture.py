@@ -64,15 +64,17 @@ class CaptureWindow(Gtk.ApplicationWindow):
 
     def _on_changed(self, _buffer: Gtk.TextBuffer) -> None:
         if self.note_id is None:
-            self.note_id = self.store.create_note()
-        self.store.save_content(self.note_id, self._text())
+            self.note_id = self.store.create_note_async()
+        self.store.save_content_async(self.note_id, self._text())
 
     def _close_note(self, snapshot: bool = False) -> None:
         text = self._text()
         if self.note_id is not None:
-            self.store.save_content(self.note_id, text)
+            self.store.save_content_async(self.note_id, text)
             if snapshot and text:
-                self.store.snapshot(self.note_id)
+                self.store.snapshot_async(self.note_id)
+            if self.store.writer is not None:
+                self.store.writer.flush()  # the window is going away; land it first
         self.destroy()
 
     def _text(self) -> str:
@@ -86,11 +88,28 @@ def run_capture_main() -> int:
 
 
 def run_capture() -> int:
+    """Hot path first: when the resident service is up, its ``capture`` action
+    raises the window in-process — no Python or GTK startup at all. The
+    standalone window stays as the cold fallback."""
+    import subprocess
+
+    from . import APP_ID
+
+    try:
+        probe = subprocess.run(
+            ["gapplication", "action", APP_ID, "capture"],
+            capture_output=True, check=False, timeout=5)
+        if probe.returncode == 0:
+            return 0
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        pass
+
     from gi.repository import Adw
 
     from . import CAPTURE_APP_ID
 
     store = Store(db_path())
+    store.attach_writer()
     app = Adw.Application(application_id=CAPTURE_APP_ID)
     app.connect("activate", lambda a: CaptureWindow(a, store).present())
     try:
