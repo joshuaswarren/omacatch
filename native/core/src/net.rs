@@ -243,11 +243,7 @@ impl Retry {
 }
 
 fn has_unsynced(engine: &Engine) -> bool {
-    engine.call(|c: &mut Core| {
-        c.state
-            .notes()
-            .any(|(_, n)| n.synced.is_none_or(|w| n.modified > w))
-    })
+    engine.call(|c: &mut Core| c.unsynced() > 0)
 }
 
 fn run(
@@ -331,9 +327,31 @@ fn run(
     }
 }
 
+/// The status line for a sync event; `waiting` is how many notes have edits not yet synced.
+pub fn describe(event: &Event, waiting: usize) -> String {
+    match event {
+        Event::Synced(s) if s.conflicted > 0 => "synced, conflict kept as a copy".into(),
+        Event::Synced(_) | Event::Unchanged => "synced".into(),
+        Event::Offline(_) if waiting == 0 => "sync service unreachable, retrying".into(),
+        Event::Offline(_) if waiting == 1 => "offline, 1 note waiting to sync".into(),
+        Event::Offline(_) => format!("offline, {waiting} notes waiting to sync"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_says_what_is_waiting() {
+        let off = Event::Offline("connection refused".into());
+        assert_eq!(describe(&off, 0), "sync service unreachable, retrying");
+        assert_eq!(describe(&off, 1), "offline, 1 note waiting to sync");
+        assert_eq!(describe(&off, 3), "offline, 3 notes waiting to sync");
+        assert_eq!(describe(&Event::Unchanged, 3), "synced");
+        let conflict = Event::Synced(Summary { created: 0, updated: 1, conflicted: 1, open_changed: false });
+        assert_eq!(describe(&conflict, 0), "synced, conflict kept as a copy");
+    }
 
     #[test]
     fn retry_backoff_doubles_to_its_cap() {

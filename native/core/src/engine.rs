@@ -132,6 +132,11 @@ impl Core {
         self.state.get(&id).cloned().expect("just created")
     }
 
+    /// Notes with edits the sync service has not seen.
+    pub fn unsynced(&self) -> usize {
+        self.state.notes().filter(|(_, n)| n.synced.is_none_or(|w| n.modified > w)).count()
+    }
+
     /// Every tag name in use, sorted, once.
     pub fn tags(&self) -> Vec<String> {
         let mut all: Vec<String> = self.state.notes().flat_map(|(_, n)| n.tags.iter().cloned()).collect();
@@ -389,6 +394,19 @@ mod tests {
         let e = Engine::open(&d).unwrap();
         let text = e.call(|c| c.note("big").unwrap().content.clone());
         assert!(text.starts_with("after 99xxx"), "{}", &text[..20]);
+    }
+
+    #[test]
+    fn unsynced_counts_notes_edited_since_their_last_sync() {
+        let e = Engine::open(&dir()).unwrap();
+        for id in ["a", "b"] {
+            e.op(Op::Create { id: id.into(), at: 1.0, folder: Folder::Inbox });
+        }
+        assert_eq!(e.call(|c| c.unsynced()), 2, "never synced");
+        e.op(Op::Synced { id: "a".into(), at: 1.0 });
+        assert_eq!(e.call(|c| c.unsynced()), 1);
+        e.op(Op::Replace { id: "a".into(), at: 5.0, content: "edited".into() });
+        assert_eq!(e.call(|c| c.unsynced()), 2, "edited after its sync");
     }
 
     #[test]

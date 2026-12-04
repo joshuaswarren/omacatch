@@ -62,6 +62,7 @@ struct Ui {
     palette: palette::Palette,
     /// Lines an edit touched, restyled once the buffer has changed.
     dirty: Cell<Option<(i32, i32)>>,
+    sync_state: gtk::Label,
     _syncer: Option<net::Syncer>,
     _theme: (gtk::CssProvider, Vec<gio::FileMonitor>),
 }
@@ -174,7 +175,7 @@ fn build(app: &adw::Application, engine: Arc<Engine>) -> Rc<Ui> {
     overlay.add_overlay(&palette.root);
 
     let chars = gtk::Label::builder().label("0 chars").xalign(0.0).hexpand(true).build();
-    let sync_state = gtk::Label::builder().label("").xalign(1.0).build();
+    let sync_state = gtk::Label::builder().label(if config::sync_config(&cfg).is_some() { "" } else { "local only" }).xalign(1.0).build();
     let status = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).css_classes(["statusbar"]).build();
     status.append(&chars);
     status.append(&sync_state);
@@ -214,6 +215,7 @@ fn build(app: &adw::Application, engine: Arc<Engine>) -> Rc<Ui> {
         pills,
         palette,
         dirty: Cell::new(None),
+        sync_state,
         _syncer: syncer,
         _theme: theme,
     });
@@ -224,19 +226,35 @@ fn build(app: &adw::Application, engine: Arc<Engine>) -> Rc<Ui> {
     let u = ui.clone();
     glib::spawn_future_local(async move {
         while let Ok(ev) = sync_rx.recv().await {
-            sync_state.set_label(match &ev {
-                net::Event::Synced(s) if s.conflicted > 0 => "synced, conflict kept as a copy",
-                net::Event::Synced(_) | net::Event::Unchanged => "synced",
-                net::Event::Offline(_) => "cannot reach sync service",
-            });
-            if let net::Event::Synced(s) = ev
-                && s.open_changed
-            {
-                adopt_incoming(&u);
-            }
+            sync_event(&u, ev);
         }
     });
     ui
+}
+
+/// Show what a sync did: the status line (with what is still waiting when offline), remote
+/// text for the open note, and a list redraw when notes arrived or changed.
+fn sync_event(ui: &Rc<Ui>, ev: net::Event) {
+    let tip = match &ev {
+        net::Event::Offline(e) => format!("last error: {e}"),
+        _ => glib::DateTime::now_local().and_then(|t| t.format("last sync %H:%M:%S")).map(|t| t.to_string()).unwrap_or_default(),
+    };
+    ui.sync_state.set_tooltip_text(Some(&tip));
+    if let net::Event::Synced(s) = &ev {
+        if s.open_changed {
+            adopt_incoming(ui);
+        }
+        if s.created + s.updated + s.conflicted > 0 {
+            sidebar::refresh(ui);
+        }
+    }
+    let rx = ask(&ui.engine, |c| c.unsynced());
+    let u = ui.clone();
+    glib::spawn_future_local(async move {
+        if let Ok(waiting) = rx.recv().await {
+            u.sync_state.set_label(&net::describe(&ev, waiting));
+        }
+    });
 }
 
 fn wire(ui: &Rc<Ui>, new_btn: &gtk::Button) {
@@ -527,6 +545,10 @@ mod ui_tests {
         }
     }
 
+    fn rows(ui: &Ui) -> i32 {
+        (0..).find(|&i| ui.sidebar.list.row_at_index(i).is_none()).unwrap()
+    }
+
     fn has_tag(ui: &Ui, line: i32, offset: i32, tag: &str) -> bool {
         let it = ui.buffer.iter_at_line_offset(line, offset).expect("in the buffer");
         it.tags().iter().any(|t| t.name().as_deref() == Some(tag))
@@ -574,5 +596,18 @@ mod ui_tests {
         assert!(!palette::is_open(&ui));
         until("a fresh note", || ui.note.borrow().as_deref().is_some_and(|n| n != id));
         assert_eq!(ui.buffer.char_count(), 0);
+
+        sync_event(&ui, net::Event::Offline("connection refused".into()));
+        until("the offline status", || ui.sync_state.label() == "offline, 2 notes waiting to sync");
+        assert_eq!(ui.sync_state.tooltip_text().as_deref(), Some("last error: connection refused"));
+
+        // a note merged in by sync shows up in the open list without any user action
+        let before = rows(&ui);
+        engine.op(Op::Create { id: "remote".into(), at: now(), folder: Folder::Inbox });
+        engine.op(Op::Replace { id: "remote".into(), at: now(), content: "from the phone".into() });
+        let merged = omacatch_core::sync::Summary { created: 1, updated: 0, conflicted: 0, open_changed: false };
+        sync_event(&ui, net::Event::Synced(merged));
+        until("the merged note in the list", || rows(&ui) == before + 1);
+        until("the synced status", || ui.sync_state.label() == "synced");
     }
 }
