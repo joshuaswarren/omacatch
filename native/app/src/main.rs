@@ -5,6 +5,7 @@
 //! wake is a present, not a start. The editor never touches the disk: each buffer change is a
 //! splice sent to the store thread, which journals and fsyncs it.
 
+mod hypr;
 mod theme;
 
 use std::cell::{Cell, RefCell};
@@ -48,6 +49,10 @@ struct Ui {
     /// Set while the buffer is filled programmatically, so that fill is not journaled.
     loading: Cell<bool>,
     timeout: Cell<Timeout>,
+    /// Hyprland, when present: hide parks the window instead of unmapping it.
+    hypr: Option<hypr::Hypr>,
+    address: RefCell<Option<String>>,
+    parked: Cell<bool>,
     _syncer: Option<net::Syncer>,
     _theme: (gtk::CssProvider, Vec<gio::FileMonitor>),
 }
@@ -172,6 +177,9 @@ fn build(app: &adw::Application, engine: Arc<Engine>) -> Rc<Ui> {
         note: RefCell::new(None),
         loading: Cell::new(false),
         timeout: Cell::new(launch::timeout_from_config(ui_cfg.get("new_note_after_seconds"))),
+        hypr: if std::env::var_os("OMACATCH_UNMAP").is_some() { None } else { hypr::Hypr::detect() },
+        address: RefCell::new(None),
+        parked: Cell::new(false),
         _syncer: syncer,
         _theme: theme,
     });
@@ -214,7 +222,9 @@ fn wire(ui: &Rc<Ui>, new_btn: &gtk::Button) {
 
     let u = ui.clone();
     ui.window.connect_close_request(move |w| {
-        w.set_visible(false);
+        if !park(&u) {
+            w.set_visible(false);
+        }
         u.engine.exec(|c| {
             c.purge_untyped(None);
         });
@@ -250,13 +260,37 @@ fn wire(ui: &Rc<Ui>, new_btn: &gtk::Button) {
 /// Launch-to-type: show the window now, then put the note the store picks into it.
 fn reactivate(ui: &Rc<Ui>, reply: Option<(UnixStream, u128)>) {
     let handled = Instant::now();
-    ui.window.present();
+    if !(ui.parked.get() && unpark(ui)) {
+        ui.window.present();
+    }
     let presented = handled.elapsed();
     ui.view.grab_focus();
     open_launched(ui, ui.timeout.get(), reply.map(|(s, t0)| (s, t0, handled, presented)));
 }
 
 type Reply = (UnixStream, u128, Instant, Duration);
+
+/// Park the window on Hyprland's special workspace; false when that is not possible.
+fn park(ui: &Ui) -> bool {
+    let Some(h) = &ui.hypr else { return false };
+    if ui.address.borrow().is_none() {
+        *ui.address.borrow_mut() = h.own_window();
+    }
+    let parked = ui.address.borrow().as_deref().is_some_and(|a| h.park(a));
+    ui.parked.set(parked);
+    parked
+}
+
+fn unpark(ui: &Ui) -> bool {
+    let ok = match (&ui.hypr, ui.address.borrow().as_deref()) {
+        (Some(h), Some(a)) => h.unpark(a),
+        _ => false,
+    };
+    if ok {
+        ui.parked.set(false);
+    }
+    ok
+}
 
 /// Remote text arrived for the note on screen: put it in the buffer first, then let the store
 /// apply it, so every edit the store receives was made against text the editor showed. If the
