@@ -84,6 +84,10 @@ CREATE TABLE IF NOT EXISTS action_runs (
     status TEXT NOT NULL,
     log TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS note_sync (
+    id TEXT PRIMARY KEY,
+    last_synced REAL NOT NULL
+);
 """
 
 
@@ -296,7 +300,7 @@ class Store:
             self.conn.execute("INSERT INTO actions (id, name, steps) VALUES (?, ?, ?)",
                               (action_id, name, json.dumps(steps)))
         else:
-            action_id = uuid.uuid4().hex
+            action_id = action_id or uuid.uuid4().hex
             self.conn.execute("INSERT INTO actions (id, name, steps) VALUES (?, ?, ?)",
                               (action_id, name, json.dumps(steps)))
         return action_id
@@ -332,6 +336,54 @@ class Store:
         return [dict(r) for r in self.conn.execute(
             "SELECT * FROM action_runs ORDER BY started DESC LIMIT ?",
             (limit,)).fetchall()]
+
+    # -- sync ------------------------------------------------------------
+
+    def insert_note_row(self, row: dict) -> None:
+        """Insert a full note row preserving its id (FTS triggers fire)."""
+        self.conn.execute(
+            "INSERT INTO notes (id, content, flagged, flag_type, folder, created,"
+            " modified, accessed, lat, lon) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (row["id"], row["content"], row.get("flagged", 0),
+             row.get("flag_type", 0), row.get("folder", 0), row.get("created", 0.0),
+             row.get("modified", 0.0), row.get("accessed", 0.0),
+             row.get("lat"), row.get("lon")))
+
+    def export_bundle(self) -> dict:
+        notes = [dict(r) for r in self.conn.execute("SELECT * FROM notes").fetchall()]
+        tags = [dict(r) for r in self.conn.execute(
+            "SELECT t.id, t.name FROM tags t").fetchall()]
+        note_tags = [dict(r) for r in self.conn.execute(
+            "SELECT nt.note_id, t.name AS tag_name FROM note_tags nt"
+            " JOIN tags t ON t.id = nt.tag_id").fetchall()]
+        workspaces = [dict(r) for r in self.conn.execute(
+            "SELECT id, name, spec FROM workspaces").fetchall()]
+        return {"format": "omacatch-sync/1", "notes": notes, "tags": tags,
+                "note_tags": note_tags, "workspaces": workspaces}
+
+    def import_tag(self, name: str) -> str:
+        row = self.conn.execute("SELECT id FROM tags WHERE name = ?", (name,)).fetchone()
+        if row:
+            return row["id"]
+        tag_id = uuid.uuid4().hex
+        self.conn.execute("INSERT INTO tags (id, name) VALUES (?, ?)", (tag_id, name))
+        return tag_id
+
+    def link_note_tag(self, note_id: str, tag_id: str) -> None:
+        self.conn.execute(
+            "INSERT OR IGNORE INTO note_tags (note_id, tag_id) VALUES (?, ?)",
+            (note_id, tag_id))
+
+    def watermark(self, note_id: str) -> float | None:
+        row = self.conn.execute(
+            "SELECT last_synced FROM note_sync WHERE id = ?", (note_id,)).fetchone()
+        return row["last_synced"] if row else None
+
+    def set_watermark(self, note_id: str, last_synced: float) -> None:
+        self.conn.execute(
+            "INSERT INTO note_sync (id, last_synced) VALUES (?, ?)"
+            " ON CONFLICT(id) DO UPDATE SET last_synced = excluded.last_synced",
+            (note_id, last_synced))
 
     # -- search ----------------------------------------------------------
 

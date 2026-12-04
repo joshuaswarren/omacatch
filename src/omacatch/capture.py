@@ -80,6 +80,11 @@ class CaptureWindow(Gtk.ApplicationWindow):
         return self.buffer.get_text(start, end, True)
 
 
+def run_capture_main() -> int:
+    """Console-script entry: instant capture window (target: visible < 100 ms)."""
+    return run_capture()
+
+
 def run_capture() -> int:
     from gi.repository import Adw
 
