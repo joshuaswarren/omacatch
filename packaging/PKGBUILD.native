@@ -1,0 +1,45 @@
+# Maintainer: Joshua Warren
+pkgname=omacatch-native
+pkgver=0.2.0
+pkgrel=1
+pkgdesc="Pure-Rust resident Omacatch window for Omarchy"
+arch=('aarch64' 'x86_64')
+url="https://github.com/joshuaswarren/omacatch"
+license=('MIT')
+depends=('gtk4>=4.14' 'libadwaita>=1.6')
+makedepends=('cargo')
+provides=('omacatch')
+conflicts=('omacatch')
+replaces=('omacatch')
+source=("git+${url}.git#branch=main")
+sha256sums=('SKIP')
+
+build() {
+    cd "omacatch/native"
+    cargo build --release --locked
+}
+
+check() {
+    cd "omacatch/native"
+    cargo test --locked -p omacatch-core
+}
+
+package() {
+    cd "omacatch"
+    install -Dm755 native/target/release/omacatch \
+        "$pkgdir/usr/lib/omacatch/omacatch"
+    install -Dm755 native/target/release/omacatch-app \
+        "$pkgdir/usr/lib/omacatch/omacatch-app"
+    install -dm755 "$pkgdir/usr/bin"
+    ln -s ../lib/omacatch/omacatch "$pkgdir/usr/bin/omacatch"
+    install -Dm644 data/com.omarchy.Omacatch.native.desktop \
+        "$pkgdir/usr/share/applications/com.omarchy.Omacatch.desktop"
+    install -Dm644 assets/omacatch.svg \
+        "$pkgdir/usr/share/icons/hicolor/scalable/apps/com.omarchy.Omacatch.svg"
+    install -Dm644 packaging/systemd/omacatch-native.service \
+        "$pkgdir/usr/lib/systemd/user/omacatch-native.service"
+    install -dm755 "$pkgdir/usr/share/omacatch/hypr"
+    sed 's|@OMACATCH@|/usr/bin/omacatch|g' packaging/hypr/omacatch-native.conf > \
+        "$pkgdir/usr/share/omacatch/hypr/omacatch-native.conf"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/omacatch-native/LICENSE"
+}
