@@ -130,7 +130,7 @@ fn main() {
 
     // search: first query builds whatever the idle indexer has not, then steady state
     let t = Instant::now();
-    let first = e.call(|c| c.search("zz", 50));
+    let first = e.call(|c| c.search("zz", None, 50));
     println!("search_first {:.2} ms (includes index catch-up)", t.elapsed().as_secs_f64() * 1e3);
     drop(first);
     let mut search = Vec::new();
@@ -139,7 +139,7 @@ fn main() {
         let w = &vocab[rng.below(vocab.len())];
         let q = format!("{} {}", &w[..w.len().min(3)], &vocab[rng.below(vocab.len())][..2]);
         let t = Instant::now();
-        hits += e.call(move |c| c.search(&q, 50).len());
+        hits += e.call(move |c| c.search(&q, None, 50).len());
         search.push(t.elapsed().as_secs_f64() * 1e6);
     }
     report("search_10k", search);
@@ -149,7 +149,7 @@ fn main() {
         e.op(Op::Splice { id: launched.id.clone(), at: now(), pos: 0, del: 0, text: "z".into() });
         let q = vocab[i % vocab.len()].clone();
         let t = Instant::now();
-        e.call(move |c| c.search(&q, 50));
+        e.call(move |c| c.search(&q, None, 50));
         typed_search.push(t.elapsed().as_secs_f64() * 1e6);
     }
     report("search_after_edit", typed_search);

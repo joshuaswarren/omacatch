@@ -21,6 +21,15 @@ textview text selection { background: @selection; color: @bright_foreground; }
 scrollbar { background: none; }
 scrollbar slider { background: @darker_background; border-radius: 4px; }
 scrollbar slider:hover { background: @muted; }
+.sidebar { background: @darker_background; border-right: 1px solid @darker_background; padding: 8px; }
+.sidebar entry, .palette entry { background: @background; color: @foreground; }
+.views button { background: none; color: @muted; padding: 2px 6px; }
+.views button:checked { background: @lighter_background; color: @foreground; }
+.notelist, .palette list { background: none; color: @foreground; }
+.notelist row:selected, .palette list row:selected { background: @selection; color: @bright_foreground; }
+.pills .tagpill { background: @lighter_background; color: @accent; border: none; border-radius: 10px; padding: 0 8px; min-height: 20px; }
+.pills .tagentry { background: none; border: none; box-shadow: none; color: @muted; }
+.palette { background: @darker_background; border: 1px solid @accent; border-radius: 8px; padding: 8px; }
 ";
 
 /// `OMACATCH_THEME_FILE`, else Omarchy's current theme (state dir, then the legacy config dir).

@@ -101,10 +101,15 @@ impl Core {
             .collect()
     }
 
-    /// Notes matching every query term, newest-modified first.
-    pub fn search(&mut self, query: &str, limit: usize) -> Vec<Row> {
-        let mut hits: Vec<&Note> =
-            self.index.search(&self.state, query).into_iter().filter_map(|s| self.state.slots[s as usize].as_ref()).collect();
+    /// Notes matching every query term, newest-modified first, optionally one folder.
+    pub fn search(&mut self, query: &str, folder: Option<Folder>, limit: usize) -> Vec<Row> {
+        let mut hits: Vec<&Note> = self
+            .index
+            .search(&self.state, query)
+            .into_iter()
+            .filter_map(|s| self.state.slots[s as usize].as_ref())
+            .filter(|n| folder.is_none_or(|f| n.folder == f))
+            .collect();
         hits.sort_by(|a, b| b.modified.total_cmp(&a.modified));
         hits.into_iter().take(limit).map(row).collect()
     }
@@ -125,6 +130,23 @@ impl Core {
         let id = new_id();
         self.apply(Op::Create { id: id.clone(), at, folder: Folder::Inbox });
         self.state.get(&id).cloned().expect("just created")
+    }
+
+    /// Every tag name in use, sorted, once.
+    pub fn tags(&self) -> Vec<String> {
+        let mut all: Vec<String> = self.state.notes().flat_map(|(_, n)| n.tags.iter().cloned()).collect();
+        all.sort_unstable();
+        all.dedup();
+        all
+    }
+
+    /// Put `id` in the editor: drop never-typed notes left behind, touch it, and return it.
+    pub fn open_note(&mut self, id: &str) -> Option<Note> {
+        self.state.get(id)?;
+        self.purge_untyped(Some(id));
+        self.apply(Op::Touch { id: id.to_string(), at: now() });
+        self.open = Some(id.to_string());
+        self.state.get(id).cloned()
     }
 
     /// Delete every never-typed note except `keep`; returns how many went.
@@ -390,8 +412,37 @@ mod tests {
         }
         let titles = |rows: Vec<Row>| rows.into_iter().map(|r| r.title).collect::<Vec<_>>();
         assert_eq!(titles(e.call(|c| c.list(None, 10))), ["pear", "apple tart", "apple pie"]);
-        assert_eq!(titles(e.call(|c| c.search("app", 10))), ["apple tart", "apple pie"]);
+        assert_eq!(titles(e.call(|c| c.search("app", None, 10))), ["apple tart", "apple pie"]);
         e.op(Op::Splice { id: "n0".into(), at: 99.0, pos: 0, del: 0, text: "fresh ".into() });
         assert_eq!(titles(e.call(|c| c.list(None, 1))), ["fresh apple pie"]);
+        e.op(Op::Move { id: "n1".into(), folder: Folder::Archive });
+        assert_eq!(titles(e.call(|c| c.search("app", Some(Folder::Inbox), 10))), ["fresh apple pie"]);
+        assert_eq!(titles(e.call(|c| c.search("app", Some(Folder::Archive), 10))), ["apple tart"]);
+    }
+
+    #[test]
+    fn tags_in_use_are_listed_once_sorted() {
+        let e = Engine::open(&dir()).unwrap();
+        for id in ["a", "b"] {
+            e.op(Op::Create { id: id.into(), at: 1.0, folder: Folder::Inbox });
+        }
+        for (id, tag) in [("a", "work"), ("b", "home"), ("b", "work")] {
+            e.op(Op::Tag { id: id.into(), name: tag.into(), on: true });
+        }
+        assert_eq!(e.call(|c| c.tags()), ["home", "work"]);
+    }
+
+    #[test]
+    fn opening_a_note_drops_the_untyped_one_left_behind() {
+        let e = Engine::open(&dir()).unwrap();
+        e.op(Op::Create { id: "kept".into(), at: 1.0, folder: Folder::Archive });
+        e.op(Op::Replace { id: "kept".into(), at: 2.0, content: "text".into() });
+        let blank = e.call(|c| c.launch(Some(0))).id;
+        let opened = e.call(|c| c.open_note("kept")).unwrap();
+        assert_eq!(opened.content, "text");
+        assert!(opened.accessed > 2.0, "touched");
+        assert_eq!(e.call(|c| c.open.clone()).as_deref(), Some("kept"));
+        assert!(e.call(move |c| c.note(&blank).is_none()), "the blank note went");
+        assert!(e.call(|c| c.open_note("gone")).is_none());
     }
 }

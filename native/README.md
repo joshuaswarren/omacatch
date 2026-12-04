@@ -13,6 +13,8 @@ with it on disk. Its store lives in `~/.local/state/omacatch/store/`.
 | `app` `omacatch` | The launcher, standard library only (4 shared libraries). It wakes the resident app over a unix socket and starts it if none is running. |
 | `app` `omacatch-app` | The resident GTK4 + libadwaita window. |
 | `bench/app-bench.sh`, `bench/trace.sh` | Cold start, warm wake and startup-stage timing on the live Wayland session, with a scratch store. |
+| `bench/wake-modes.sh` | Wake latency as Hyprland sees it (launcher exec to `activewindowv2`), parked vs unmapped. |
+| `bench/ui-test.sh` | The app's UI test, on an isolated GTK Broadway display. |
 
 ## Design
 
@@ -56,6 +58,23 @@ fresh note opens.
 - Closing the window hides it, and the process stays.
 - The launcher writes `show` to `omacatch.sock`. A wake costs a socket write and a `present()`,
   not a process start.
+- On Hyprland, hiding parks the window on the special workspace `special:omacatch`, so it stays
+  mapped with its last frame. A wake moves it to the active workspace and focuses it over
+  Hyprland's request socket (no `hyprctl` process). Elsewhere, or with `OMACATCH_UNMAP=1`, hiding
+  unmaps.
+
+**The window.** Every list, search, tag and folder answer is computed on the store thread and
+arrives over a channel; a newer list query's answer replaces an older one.
+- Note list (Ctrl+1): search field (Ctrl+F) and Inbox / Archive / Trash views. While the list has
+  focus, j/k move, Enter opens, f flags, e archives (or brings back to the inbox), Delete moves
+  to the trash (in the trash view, back to the inbox).
+- Tag pill bar above the text: Enter adds the typed tags (comma-separated), Tab completes from
+  the tags in use, Backspace on the empty entry removes the last pill, clicking a pill removes it.
+- Command palette (Ctrl+K): commands and note titles in one fuzzy list (`fuzzy.rs`, the same
+  scoring as the Python switcher), drawn inside the window, so it adds no surface.
+- Markdown styling (`markdown.rs`) uses the Python editor's grammar. The insert and delete
+  handlers record which lines an edit touched, and only those lines are restyled, so a
+  keystroke never re-lexes the note.
 
 **Sync** (`sync.rs`, `net.rs`) keeps the omacatch-sync/1 contract unchanged: `GET`/`POST /v1/sync`
 with `Authorization: Bearer` from `sync.token_file`, read per request.
@@ -103,8 +122,12 @@ App: `bash bench/app-bench.sh target/release 10`, with a scratch store.
 |---|---|
 | Cold: launcher exec to first painted frame | 140 to 155 ms (default GSK renderer) |
 | Cold, `GSK_RENDERER=cairo` | 77 to 89 ms |
-| Warm wake: request to first painted frame | 8.5 to 11.7 ms (8 of 10 runs), 151 to 154 ms (2 of 10 runs) |
-| Warm wake, the app's own share | socket + queue 50 to 120 µs, `present()` 360 to 730 µs, note ready about 450 µs |
+| Warm wake, parked: launcher exec to Hyprland's `activewindowv2` | p50 0.82 ms, max 1.07 ms (12 runs) |
+| Warm wake, unmapped (`OMACATCH_UNMAP=1`), same measure | p50 145.68 ms, max 822.23 ms (12 runs) |
+
+Wake: `bash bench/wake-modes.sh target/release 12`. A parked window keeps its last frame, so
+being the active window on screen is what the user waits for. Cold start was measured again with
+the R2 window (list, tag bar, palette) and is unchanged: 142 to 165 ms.
 
 Where cold start goes (`bench/trace.sh`):
 - exec to `main`: about 14 ms of dynamic linking (the app links 115 shared libraries; the launcher links 4).
@@ -115,16 +138,14 @@ Where cold start goes (`bench/trace.sh`):
 The store load runs in parallel with GTK startup and was always finished before the window
 needed it.
 
-Where warm wake goes: the app's work is under 1 ms. The rest is the hidden window being mapped
-again, with the compositor's configure round trip and the next vblank. The 150 ms outliers
-happen with the default renderer, not with cairo.
+When the window is unmapped, a wake waits for the compositor to map it again, with a configure
+round trip and the next vblank. Parking removes that wait.
 
-## Not done in R1
+## Not done yet
 
-- Note list, search UI, tags, archive and trash, the command palette and Markdown styling.
-  Their engine pieces and costs are above.
-- Hiding without unmapping. A next-step candidate is keeping the window mapped on a Hyprland
-  special workspace, so a wake is a compositor switch with no remap.
+- Cold start under 15 ms: it is 140 to 165 ms, mostly GTK startup and the first frame.
+- A settings screen (the settings stay in `config.json`), workspaces, history and preview.
+- Emptying the trash (notes in the trash stay there until moved back).
 - Measurement on Omarchy x86_64.
 - Packaging and key bindings.
 
@@ -133,5 +154,6 @@ happen with the default renderer, not with cairo.
 ```sh
 cargo build --release          # needs gtk4 >= 4.14 and libadwaita >= 1.6 development files
 cargo test -p omacatch-core
+bash bench/ui-test.sh          # the window's own test, on a private Broadway display
 target/release/omacatch        # wakes or starts the resident app
 ```

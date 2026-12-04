@@ -5,6 +5,11 @@
 //! wake is a present, not a start. The editor never touches the disk: each buffer change is a
 //! splice sent to the store thread, which journals and fsyncs it.
 
+mod hypr;
+mod palette;
+mod pills;
+mod sidebar;
+mod styler;
 mod theme;
 
 use std::cell::{Cell, RefCell};
@@ -18,7 +23,7 @@ use std::time::{Duration, Instant};
 use adw::prelude::*;
 use gtk::{gio, glib};
 use omacatch_core::config;
-use omacatch_core::engine::Engine;
+use omacatch_core::engine::{Core, Engine};
 use omacatch_core::launch::{self, Timeout};
 use omacatch_core::model::{Note, Op, now};
 use omacatch_core::{net, sync};
@@ -48,8 +53,26 @@ struct Ui {
     /// Set while the buffer is filled programmatically, so that fill is not journaled.
     loading: Cell<bool>,
     timeout: Cell<Timeout>,
+    /// Hyprland, when present: hide parks the window instead of unmapping it.
+    hypr: Option<hypr::Hypr>,
+    address: RefCell<Option<String>>,
+    parked: Cell<bool>,
+    sidebar: sidebar::Sidebar,
+    pills: pills::Pills,
+    palette: palette::Palette,
+    /// Lines an edit touched, restyled once the buffer has changed.
+    dirty: Cell<Option<(i32, i32)>>,
     _syncer: Option<net::Syncer>,
     _theme: (gtk::CssProvider, Vec<gio::FileMonitor>),
+}
+
+/// Run `f` on the store thread; the answer arrives on the returned channel.
+fn ask<R: Send + 'static>(engine: &Engine, f: impl FnOnce(&mut Core) -> R + Send + 'static) -> async_channel::Receiver<R> {
+    let (tx, rx) = async_channel::bounded(1);
+    engine.exec(move |c| {
+        let _ = tx.send_blocking(f(c));
+    });
+    rx
 }
 
 fn main() -> glib::ExitCode {
@@ -136,7 +159,19 @@ fn build(app: &adw::Application, engine: Arc<Engine>) -> Rc<Ui> {
         .build();
     let scroller = gtk::ScrolledWindow::builder().child(&view).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
     let width = ui_cfg.get("column_width").and_then(|v| v.as_i64()).unwrap_or(740).clamp(360, 1600) as i32;
-    let column = adw::Clamp::builder().maximum_size(width).child(&scroller).css_classes(["text-column"]).build();
+    let pills = pills::build();
+    let editor = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
+    editor.append(&pills.root);
+    editor.append(&scroller);
+    let column = adw::Clamp::builder().maximum_size(width).child(&editor).hexpand(true).css_classes(["text-column"]).build();
+    styler::install(&buffer);
+    let sidebar = sidebar::build();
+    let palette = palette::build();
+    let body = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).vexpand(true).build();
+    body.append(&sidebar.root);
+    body.append(&column);
+    let overlay = gtk::Overlay::builder().child(&body).vexpand(true).build();
+    overlay.add_overlay(&palette.root);
 
     let chars = gtk::Label::builder().label("0 chars").xalign(0.0).hexpand(true).build();
     let sync_state = gtk::Label::builder().label("").xalign(1.0).build();
@@ -150,7 +185,7 @@ fn build(app: &adw::Application, engine: Arc<Engine>) -> Rc<Ui> {
 
     let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["main"]).build();
     root.append(&header);
-    root.append(&column);
+    root.append(&overlay);
     root.append(&status);
 
     let window = adw::ApplicationWindow::builder().application(app).title("Omacatch").default_width(1000).default_height(700).content(&root).build();
@@ -172,10 +207,20 @@ fn build(app: &adw::Application, engine: Arc<Engine>) -> Rc<Ui> {
         note: RefCell::new(None),
         loading: Cell::new(false),
         timeout: Cell::new(launch::timeout_from_config(ui_cfg.get("new_note_after_seconds"))),
+        hypr: if std::env::var_os("OMACATCH_UNMAP").is_some() { None } else { hypr::Hypr::detect() },
+        address: RefCell::new(None),
+        parked: Cell::new(false),
+        sidebar,
+        pills,
+        palette,
+        dirty: Cell::new(None),
         _syncer: syncer,
         _theme: theme,
     });
     wire(&ui, &new_btn);
+    sidebar::wire(&ui);
+    pills::wire(&ui);
+    palette::wire(&ui);
     let u = ui.clone();
     glib::spawn_future_local(async move {
         while let Ok(ev) = sync_rx.recv().await {
@@ -198,23 +243,36 @@ fn wire(ui: &Rc<Ui>, new_btn: &gtk::Button) {
     // every buffer change is one splice, journaled off this thread
     let u = ui.clone();
     ui.buffer.connect_insert_text(move |_, at, text| {
+        styler::mark(&u.dirty, at.line(), at.line() + text.matches('\n').count() as i32);
         if let (false, Some(id)) = (u.loading.get(), u.note.borrow().clone()) {
             u.engine.op(Op::Splice { id, at: now(), pos: at.offset() as u32, del: 0, text: text.to_string() });
         }
     });
     let u = ui.clone();
     ui.buffer.connect_delete_range(move |_, start, end| {
+        styler::mark(&u.dirty, start.line().min(end.line()), start.line().min(end.line()));
         if let (false, Some(id)) = (u.loading.get(), u.note.borrow().clone()) {
             let (a, b) = (start.offset().min(end.offset()), start.offset().max(end.offset()));
             u.engine.op(Op::Splice { id, at: now(), pos: a as u32, del: (b - a) as u32, text: String::new() });
         }
     });
     let u = ui.clone();
-    ui.buffer.connect_changed(move |b| u.chars.set_label(&format!("{} chars", b.char_count())));
+    ui.buffer.connect_changed(move |b| {
+        u.chars.set_label(&format!("{} chars", b.char_count()));
+        if let Some((first, last)) = u.dirty.take() {
+            styler::restyle(b, first, last);
+        }
+        if !u.loading.get() {
+            sidebar::refresh_soon(&u);
+        }
+    });
 
     let u = ui.clone();
     ui.window.connect_close_request(move |w| {
-        w.set_visible(false);
+        palette::close(&u);
+        if !park(&u) {
+            w.set_visible(false);
+        }
         u.engine.exec(|c| {
             c.purge_untyped(None);
         });
@@ -222,41 +280,108 @@ fn wire(ui: &Rc<Ui>, new_btn: &gtk::Button) {
     });
 
     let u = ui.clone();
-    new_btn.connect_clicked(move |_| open_launched(&u, Some(0), None));
+    new_btn.connect_clicked(move |_| new_note(&u));
 
     let keys = gtk::EventControllerKey::new();
     let u = ui.clone();
     keys.connect_key_pressed(move |_, key, _, mods| {
+        use gtk::gdk::Key;
+        use palette::Cmd;
         let ctrl = mods.contains(gtk::gdk::ModifierType::CONTROL_MASK);
-        match key {
-            gtk::gdk::Key::Escape => {
+        let cmd = match key {
+            Key::Escape if palette::is_open(&u) => {
+                palette::close(&u);
+                return glib::Propagation::Stop;
+            }
+            Key::Escape => {
                 u.window.close();
-                glib::Propagation::Stop
+                return glib::Propagation::Stop;
             }
-            gtk::gdk::Key::n if ctrl => {
-                open_launched(&u, Some(0), None);
-                glib::Propagation::Stop
+            Key::k if ctrl => {
+                palette::open(&u);
+                return glib::Propagation::Stop;
             }
-            gtk::gdk::Key::q if ctrl => {
-                u.engine.flush();
-                std::process::exit(0);
-            }
-            _ => glib::Propagation::Proceed,
-        }
+            Key::n if ctrl => Cmd::NewNote,
+            Key::_1 if ctrl => Cmd::ToggleList,
+            Key::f if ctrl => Cmd::Search,
+            Key::q if ctrl => Cmd::Quit,
+            _ => return glib::Propagation::Proceed,
+        };
+        palette::run_cmd(&u, cmd);
+        glib::Propagation::Stop
     });
     ui.window.add_controller(keys);
+}
+
+fn new_note(ui: &Rc<Ui>) {
+    open_launched(ui, Some(0), None);
+    sidebar::refresh(ui);
+}
+
+fn quit(ui: &Ui) {
+    ui.engine.flush();
+    std::process::exit(0);
+}
+
+/// Open a note picked from the list or the palette.
+fn open_note(ui: &Rc<Ui>, id: String) {
+    let rx = ask(&ui.engine, move |c| c.open_note(&id));
+    let u = ui.clone();
+    glib::spawn_future_local(async move {
+        if let Ok(Some(note)) = rx.recv().await {
+            show_note(&u, note);
+            u.view.grab_focus();
+        }
+    });
+}
+
+/// Put `note` in the editor (the buffer is refilled only for a different note), cursor at the end.
+fn show_note(ui: &Rc<Ui>, note: Note) {
+    if ui.note.borrow().as_deref() != Some(note.id.as_str()) {
+        ui.loading.set(true);
+        ui.buffer.set_text(&note.content);
+        ui.loading.set(false);
+        *ui.note.borrow_mut() = Some(note.id);
+    }
+    pills::set(ui, note.tags);
+    ui.view.set_editable(true);
+    ui.buffer.place_cursor(&ui.buffer.end_iter());
 }
 
 /// Launch-to-type: show the window now, then put the note the store picks into it.
 fn reactivate(ui: &Rc<Ui>, reply: Option<(UnixStream, u128)>) {
     let handled = Instant::now();
-    ui.window.present();
+    if !(ui.parked.get() && unpark(ui)) {
+        ui.window.present();
+    }
     let presented = handled.elapsed();
     ui.view.grab_focus();
     open_launched(ui, ui.timeout.get(), reply.map(|(s, t0)| (s, t0, handled, presented)));
 }
 
 type Reply = (UnixStream, u128, Instant, Duration);
+
+/// Park the window on Hyprland's special workspace; false when that is not possible.
+fn park(ui: &Ui) -> bool {
+    let Some(h) = &ui.hypr else { return false };
+    if ui.address.borrow().is_none() {
+        *ui.address.borrow_mut() = h.own_window();
+    }
+    let parked = ui.address.borrow().as_deref().is_some_and(|a| h.park(a));
+    ui.parked.set(parked);
+    parked
+}
+
+fn unpark(ui: &Ui) -> bool {
+    let ok = match (&ui.hypr, ui.address.borrow().as_deref()) {
+        (Some(h), Some(a)) => h.unpark(a),
+        _ => false,
+    };
+    if ok {
+        ui.parked.set(false);
+    }
+    ok
+}
 
 /// Remote text arrived for the note on screen: put it in the buffer first, then let the store
 /// apply it, so every edit the store receives was made against text the editor showed. If the
@@ -295,15 +420,7 @@ fn open_launched(ui: &Rc<Ui>, timeout: Timeout, reply: Option<Reply>) {
     let u = ui.clone();
     glib::spawn_future_local(async move {
         let Ok(note) = rx.recv().await else { return };
-        let same = u.note.borrow().as_deref() == Some(note.id.as_str());
-        if !same {
-            u.loading.set(true);
-            u.buffer.set_text(&note.content);
-            u.loading.set(false);
-            *u.note.borrow_mut() = Some(note.id);
-        }
-        u.view.set_editable(true);
-        u.buffer.place_cursor(&u.buffer.end_iter());
+        show_note(&u, note);
         u.view.grab_focus();
         if let Some((mut stream, t0, handled, presented)) = reply {
             let note_ready = handled.elapsed();
@@ -391,5 +508,71 @@ fn after_next_paint(window: &adw::ApplicationWindow, f: impl FnOnce() + 'static)
                 }
             });
         }
+    }
+}
+
+/// Drives the real window on an isolated display (bench/ui-test.sh): typing styles only what
+/// Markdown marks, tags and folder moves reach the store, and the palette runs commands.
+#[cfg(test)]
+mod ui_tests {
+    use super::*;
+    use omacatch_core::model::Folder;
+
+    fn until(what: &str, mut done: impl FnMut() -> bool) {
+        let started = Instant::now();
+        while !done() {
+            assert!(started.elapsed() < Duration::from_secs(5), "timed out waiting for {what}");
+            glib::MainContext::default().iteration(false);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn has_tag(ui: &Ui, line: i32, offset: i32, tag: &str) -> bool {
+        let it = ui.buffer.iter_at_line_offset(line, offset).expect("in the buffer");
+        it.tags().iter().any(|t| t.name().as_deref() == Some(tag))
+    }
+
+    #[gtk::test]
+    fn capture_style_tag_file_and_palette() {
+        let dir = std::env::temp_dir().join(format!("omacatch-ui-{}", omacatch_core::model::new_id()));
+        let engine = Arc::new(Engine::open(&dir).unwrap());
+        let app = adw::Application::builder().application_id("com.omarchy.OmacatchTest").flags(gio::ApplicationFlags::NON_UNIQUE).build();
+        let ui = build(&app, engine.clone());
+        ui.window.present();
+
+        open_launched(&ui, Some(0), None);
+        until("the launched note", || ui.view.is_editable());
+        let id = ui.note.borrow().clone().unwrap();
+        let content = |id: &str| {
+            let id = id.to_string();
+            engine.call(move |c| c.note(&id).cloned().unwrap())
+        };
+
+        ui.buffer.insert_at_cursor("# Title\nplain **bold** text");
+        assert!(has_tag(&ui, 0, 3, "mk-heading"));
+        assert!(has_tag(&ui, 1, 9, "mk-strong"));
+        assert!(!has_tag(&ui, 1, 1, "mk-strong"), "plain text stays plain");
+        ui.buffer.insert(&mut ui.buffer.iter_at_line_offset(1, 0).unwrap(), "# ");
+        assert!(has_tag(&ui, 1, 3, "mk-heading"), "the edited line was restyled");
+        assert_eq!(content(&id).content, "# Title\n# plain **bold** text");
+
+        ui.pills.entry.set_text("work, home");
+        ui.pills.entry.emit_activate();
+        until("the tags in the store", || content(&id).tags == ["home", "work"]);
+
+        palette::run_cmd(&ui, palette::Cmd::ToggleList);
+        until("the list row", || ui.sidebar.list.row_at_index(0).is_some());
+        sidebar::act_on(&ui, id.clone(), sidebar::NoteAct::Archive);
+        until("the archive move", || content(&id).folder == Folder::Archive);
+        until("the inbox to empty", || ui.sidebar.list.row_at_index(0).is_none());
+
+        palette::open(&ui);
+        assert!(palette::is_open(&ui));
+        ui.palette_entry().set_text("new note");
+        until("the palette filter", || ui.palette_first().as_deref() == Some("New note"));
+        ui.palette_entry().emit_activate();
+        assert!(!palette::is_open(&ui));
+        until("a fresh note", || ui.note.borrow().as_deref().is_some_and(|n| n != id));
+        assert_eq!(ui.buffer.char_count(), 0);
     }
 }
