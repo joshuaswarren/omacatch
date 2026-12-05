@@ -380,10 +380,10 @@ fn show_note(ui: &Rc<Ui>, note: Note) {
 /// Launch-to-type: show the window now, then put the note the store picks into it.
 fn reactivate(ui: &Rc<Ui>, reply: Option<(UnixStream, u128)>) {
     let handled = Instant::now();
-    if !ui.parked.get() && ui.address.borrow().is_none() {
-        // The installer's windowrule can park the service's first map before the
-        // flag is ever set; the compositor's answer is trusted over the flag
-        // only while the address is still unknown, so steady-state wakes pay nothing.
+    if ui.address.borrow().is_none() {
+        // Resolve once while the address is unknown: covers a windowrule-parked
+        // first map and recovery after a failed unpark. The compositor's answer
+        // is trusted over the flag, and steady-state wakes pay nothing.
         if let Some(w) = ui.hypr.as_ref().and_then(|h| h.own_window()) {
             *ui.address.borrow_mut() = Some(w.address);
             ui.parked.set(w.workspace == hypr::PARK);
