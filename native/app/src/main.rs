@@ -299,6 +299,8 @@ fn wire(ui: &Rc<Ui>, new_btn: &gtk::Button) {
         palette::close(&u);
         if !park(&u) {
             w.set_visible(false);
+            // The surface is gone; Hyprland gives the next map a new address.
+            *u.address.borrow_mut() = None;
         }
         u.engine.exec(|c| {
             c.purge_untyped(None);
@@ -378,7 +380,17 @@ fn show_note(ui: &Rc<Ui>, note: Note) {
 /// Launch-to-type: show the window now, then put the note the store picks into it.
 fn reactivate(ui: &Rc<Ui>, reply: Option<(UnixStream, u128)>) {
     let handled = Instant::now();
+    if ui.address.borrow().is_none() {
+        // Resolve once while the address is unknown: covers a windowrule-parked
+        // first map and recovery after a failed unpark. The compositor's answer
+        // is trusted over the flag, and steady-state wakes pay nothing.
+        if let Some(w) = ui.hypr.as_ref().and_then(|h| h.own_window()) {
+            *ui.address.borrow_mut() = Some(w.address);
+            ui.parked.set(w.workspace == hypr::PARK);
+        }
+    }
     if !(ui.parked.get() && unpark(ui)) {
+        *ui.address.borrow_mut() = None; // a new map gets a new surface address
         ui.window.present();
     }
     let presented = handled.elapsed();
@@ -388,20 +400,41 @@ fn reactivate(ui: &Rc<Ui>, reply: Option<(UnixStream, u128)>) {
 
 type Reply = (UnixStream, u128, Instant, Duration);
 
-/// Park the window on Hyprland's special workspace; false when that is not possible.
+/// Park the window on Hyprland's special workspace; false when that leaves it on
+/// screen — the caller then hides it by unmapping. A move onto a special
+/// workspace a monitor is showing hides nothing, and `h.park` verifies the
+/// window really arrived instead of trusting the "ok" reply.
 fn park(ui: &Ui) -> bool {
-    let Some(h) = &ui.hypr else { return false };
-    if ui.address.borrow().is_none() {
-        *ui.address.borrow_mut() = h.own_window();
-    }
-    let parked = ui.address.borrow().as_deref().is_some_and(|a| h.park(a));
-    ui.parked.set(parked);
+    let parked = try_park(ui);
+    ui.parked.set(parked); // one flag-write site: every false path unmaps, so it cannot stay stale-true
     parked
+}
+
+fn try_park(ui: &Ui) -> bool {
+    let Some(h) = &ui.hypr else { return false };
+    if h.special_shown(hypr::PARK) {
+        return false;
+    }
+    if ui.address.borrow().is_none() {
+        *ui.address.borrow_mut() = h.own_window().map(|w| w.address);
+    }
+    if ui.address.borrow().as_deref().is_some_and(|a| h.park(a)) {
+        return true;
+    }
+    // The cached address can be stale after a remap: re-resolve once.
+    match h.own_window() {
+        Some(w) => {
+            let parked = h.park(&w.address);
+            *ui.address.borrow_mut() = Some(w.address);
+            parked
+        }
+        None => false,
+    }
 }
 
 fn unpark(ui: &Ui) -> bool {
     let ok = match (&ui.hypr, ui.address.borrow().as_deref()) {
-        (Some(h), Some(a)) => h.unpark(a),
+        (Some(h), Some(a)) => h.unpark(a) && h.workspace_of(a).as_deref() != Some(hypr::PARK),
         _ => false,
     };
     if ok {
