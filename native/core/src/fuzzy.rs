@@ -53,4 +53,12 @@ mod tests {
         assert_eq!(rank("tra", items.clone()), [2, 1], "word start beats mid-word");
         assert_eq!(rank("", items), [1, 2, 3], "an empty query keeps the given order");
     }
+
+    #[test]
+    fn unicode_queries_match_unicode_labels() {
+        assert!(score("日本語", "日本語ノート 🚀").is_some());
+        assert!(score("备份", "备份 📝 note").is_some());
+        assert!(score("🏷️", "🏷️优先级").is_some());
+        assert!(score("备注", "备份 note").is_none());
+    }
 }

@@ -37,6 +37,9 @@ pub struct Note {
     pub lon: Option<f64>,
     /// Sorted, unique tag names.
     pub tags: Vec<String>,
+    /// A tag-only change is still waiting for a push. Content edits use `modified`/`synced`;
+    /// tag additions need their own durable mark because they do not move `modified`.
+    pub tag_dirty: bool,
     /// The newest `modified` this note and the sync service are known to share.
     pub synced: Option<f64>,
 }
@@ -55,6 +58,7 @@ impl Note {
             lat: None,
             lon: None,
             tags: Vec::new(),
+            tag_dirty: false,
             synced: None,
         }
     }
@@ -83,15 +87,19 @@ pub enum Op {
     Move { id: String, folder: Folder },
     Flag { id: String, flagged: bool, flag_type: i64 },
     Tag { id: String, name: String, on: bool },
+    /// A tag the service already had; it must not enter the upload queue.
+    TagSynced { id: String, name: String },
     Delete { id: String },
     Synced { id: String, at: f64 },
+    /// The service accepted the tag set as of `at`; encoded compatibly as a `Synced` record.
+    TagClean { id: String, at: f64 },
     Workspace { name: String, spec: String },
 }
 
 impl Op {
     /// True for ops that change what a sync push would upload.
     pub fn is_content_change(&self) -> bool {
-        !matches!(self, Op::Touch { .. } | Op::Synced { .. })
+        !matches!(self, Op::Touch { .. } | Op::Synced { .. } | Op::TagClean { .. })
     }
 }
 
@@ -169,7 +177,10 @@ impl State {
             Op::Tag { id, name, on } => {
                 let n = self.get_mut(id)?;
                 match (n.tags.binary_search(name), on) {
-                    (Err(i), true) => n.tags.insert(i, name.clone()),
+                    (Err(i), true) => {
+                        n.tags.insert(i, name.clone());
+                        n.tag_dirty = true;
+                    }
                     (Ok(i), false) => {
                         n.tags.remove(i);
                     }
@@ -184,6 +195,19 @@ impl State {
             }
             Op::Synced { id, at } => {
                 self.get_mut(id)?.synced = Some(*at);
+                None
+            }
+            Op::TagSynced { id, name } => {
+                let n = self.get_mut(id)?;
+                if let Err(i) = n.tags.binary_search(name) {
+                    n.tags.insert(i, name.clone());
+                }
+                None
+            }
+            Op::TagClean { id, at } => {
+                let n = self.get_mut(id)?;
+                n.synced = Some(n.synced.map_or(*at, |w| w.max(*at)));
+                n.tag_dirty = false;
                 None
             }
             Op::Workspace { name, spec } => {
@@ -292,5 +316,13 @@ mod tests {
         assert_eq!(complete_tag("work", &known), None, "already whole");
         assert_eq!(complete_tag("", &known), None);
         assert_eq!(complete_tag("x", &known), None);
+    }
+
+    #[test]
+    fn unicode_tag_names_and_completion_are_preserved() {
+        assert_eq!(tag_names(" 🏷️优先级, 日本語 ,, "), ["🏷️优先级", "日本語"]);
+        let known = ["日本語".to_string(), "🏷️优先级".to_string()];
+        assert_eq!(complete_tag("日", &known).as_deref(), Some("日本語"));
+        assert_eq!(complete_tag("日本語, 🏷", &known).as_deref(), Some("日本語, 🏷️优先级"));
     }
 }

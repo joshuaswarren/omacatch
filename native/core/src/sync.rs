@@ -120,8 +120,17 @@ pub fn adopt(core: &mut Core, incoming: &Incoming, keep: Option<String>) {
     core.apply(Op::Synced { id: incoming.id.clone(), at: incoming.modified });
 }
 
-/// The whole store as a bundle, plus `(id, modified)` of every note in it.
-pub fn export(core: &Core) -> (Bundle, Vec<(String, f64)>) {
+/// The version and tag set uploaded for one note. A push can only clear dirty state that
+/// this receipt proves the service saw; edits after export must remain queued.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SentNote {
+    pub id: String,
+    pub modified: f64,
+    pub tags: Vec<String>,
+}
+
+/// The whole store as a bundle, plus a receipt for every note in it.
+pub fn export(core: &Core) -> (Bundle, Vec<SentNote>) {
     let mut b = Bundle { format: FORMAT.into(), ..Default::default() };
     let mut sent = Vec::new();
     let mut tag_names = std::collections::BTreeSet::new();
@@ -139,7 +148,7 @@ pub fn export(core: &Core) -> (Bundle, Vec<(String, f64)>) {
             lon: n.lon,
             base: n.synced,
         });
-        sent.push((n.id.clone(), n.modified));
+        sent.push(SentNote { id: n.id.clone(), modified: n.modified, tags: n.tags.clone() });
         for t in &n.tags {
             b.note_tags.push(WireNoteTag { note_id: n.id.clone(), tag_name: t.clone() });
             tag_names.insert(t.clone());
@@ -167,10 +176,16 @@ fn tag_id(name: &str) -> String {
 
 /// Merge `remote` into the store. `pushed` is what this client uploaded in the request that
 /// produced `remote` (empty for a plain pull); those versions are shared now.
-pub fn merge(core: &mut Core, remote: &Bundle, pushed: &[(String, f64)]) -> Summary {
-    for (id, modified) in pushed {
-        if core.state.get(id).is_some_and(|n| n.synced.is_none_or(|w| w < *modified)) {
-            core.apply(Op::Synced { id: id.clone(), at: *modified });
+pub fn merge(core: &mut Core, remote: &Bundle, pushed: &[SentNote]) -> Summary {
+    for sent in pushed {
+        let Some(local) = core.state.get(&sent.id) else { continue };
+        let advance = local.synced.is_none_or(|w| w < sent.modified);
+        let clean_tags = local.tag_dirty && local.tags == sent.tags;
+        if advance {
+            core.apply(Op::Synced { id: sent.id.clone(), at: sent.modified });
+        }
+        if clean_tags {
+            core.apply(Op::TagClean { id: sent.id.clone(), at: sent.modified });
         }
     }
     let mut sum = Summary::default();
@@ -188,6 +203,7 @@ pub fn merge(core: &mut Core, remote: &Bundle, pushed: &[(String, f64)]) -> Summ
                 lat: r.lat,
                 lon: r.lon,
                 tags: Vec::new(),
+                tag_dirty: false,
                 synced: Some(r.modified),
             }));
             sum.created += 1;
@@ -246,8 +262,14 @@ pub fn merge(core: &mut Core, remote: &Bundle, pushed: &[(String, f64)]) -> Summ
         }
     }
     for nt in &remote.note_tags {
-        if !nt.tag_name.is_empty() && core.state.get(&nt.note_id).is_some_and(|n| n.tags.binary_search(&nt.tag_name).is_err()) {
+        let Some(local) = core.state.get(&nt.note_id) else { continue };
+        if nt.tag_name.is_empty() || local.tags.binary_search(&nt.tag_name).is_ok() {
+            continue;
+        }
+        if local.tag_dirty {
             core.apply(Op::Tag { id: nt.note_id.clone(), name: nt.tag_name.clone(), on: true });
+        } else {
+            core.apply(Op::TagSynced { id: nt.note_id.clone(), name: nt.tag_name.clone() });
         }
     }
     sum
@@ -262,7 +284,7 @@ fn conflict_copy(core: &mut Core, like: &Note, text: &str, modified: f64) {
     };
     let content = format!("{title} (conflict {} UTC)\n\n{text}", utc_stamp(at));
     let id = new_id();
-    core.apply(Op::Put(Note { id, content, modified: at.max(modified), accessed: at, synced: None, tags: like.tags.clone(), ..like.clone() }));
+    core.apply(Op::Put(Note { id, content, modified: at.max(modified), accessed: at, tag_dirty: false, synced: None, tags: like.tags.clone(), ..like.clone() }));
 }
 
 /// `YYYY-MM-DD HH:MM:SS` for a Unix time, UTC (civil-from-days, no time crate).
@@ -414,6 +436,50 @@ mod tests {
         assert_eq!(json["note_tags"][0]["tag_name"], "work");
         assert_eq!(json["tags"][0]["name"], "work");
         assert!(json.get("revision").is_none());
+    }
+
+    #[test]
+    fn remote_tags_do_not_mark_a_synced_note_dirty() {
+        let e = engine();
+        let b = Bundle {
+            format: FORMAT.into(),
+            notes: vec![wire("a", "base", 10.0)],
+            note_tags: vec![WireNoteTag { note_id: "a".into(), tag_name: "remote".into() }],
+            ..Default::default()
+        };
+        e.call(move |c| merge(c, &b, &[]));
+        assert_eq!(e.call(|c| c.note("a").unwrap().tags.clone()), ["remote"]);
+        assert_eq!(e.call(|c| c.unsynced()), 0, "the service's tag is already synced");
+    }
+
+    #[test]
+    fn a_push_answer_clears_tag_dirty_without_advancing_the_watermark() {
+        let e = engine();
+        e.op(Op::Create { id: "a".into(), at: 1.0, folder: Folder::Inbox });
+        e.op(Op::Replace { id: "a".into(), at: 2.0, content: "text".into() });
+        e.op(Op::Synced { id: "a".into(), at: 2.0 });
+        e.op(Op::Tag { id: "a".into(), name: "queued".into(), on: true });
+        let (b, sent) = e.call(|c| export(c));
+        e.call(move |c| merge(c, &b, &sent));
+        assert_eq!(e.call(|c| c.unsynced()), 0, "the service accepted the tag state");
+    }
+
+    #[test]
+    fn a_tag_added_while_a_push_is_in_flight_stays_queued() {
+        let e = engine();
+        e.op(Op::Create { id: "a".into(), at: 1.0, folder: Folder::Inbox });
+        e.op(Op::Replace { id: "a".into(), at: 2.0, content: "text".into() });
+        e.op(Op::Synced { id: "a".into(), at: 2.0 });
+        e.op(Op::Tag { id: "a".into(), name: "sent".into(), on: true });
+        let (b, sent) = e.call(|c| export(c));
+
+        e.op(Op::Tag { id: "a".into(), name: "after-export".into(), on: true });
+        e.call(move |c| merge(c, &b, &sent));
+        assert_eq!(e.call(|c| c.unsynced()), 1, "the push did not include the newer tag");
+
+        let (b, sent) = e.call(|c| export(c));
+        e.call(move |c| merge(c, &b, &sent));
+        assert_eq!(e.call(|c| c.unsynced()), 0, "the next push carries both tags");
     }
 
     #[test]

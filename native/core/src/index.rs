@@ -165,4 +165,15 @@ mod tests {
         ix.mark(slot);
         assert_eq!(ix.search(&st, "bet"), vec![1]);
     }
+
+    #[test]
+    fn unicode_and_emoji_queries_follow_alphanumeric_tokens() {
+        let st = state(&["日本語ノート 🚀42 备份", "emoji only 🚀"]);
+        let mut ix = Index::default();
+        ix.mark_all(&st);
+        assert_eq!(ix.search(&st, "日本語"), vec![0]);
+        assert_eq!(ix.search(&st, "备份"), vec![0]);
+        assert_eq!(ix.search(&st, "🚀42"), vec![0], "the emoji separates the number token");
+        assert_eq!(ix.search(&st, "🚀"), Vec::<u32>::new(), "an emoji-only query has no terms");
+    }
 }

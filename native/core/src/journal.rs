@@ -78,6 +78,7 @@ fn encode(op: &Op, o: &mut Vec<u8>) {
             for t in &n.tags {
                 s(o, t);
             }
+            o.push(n.tag_dirty as u8);
         }
         Op::Touch { id, at } => {
             o.push(T_TOUCH);
@@ -100,6 +101,14 @@ fn encode(op: &Op, o: &mut Vec<u8>) {
             s(o, id);
             s(o, name);
             o.push(*on as u8);
+            o.push(1);
+        }
+        Op::TagSynced { id, name } => {
+            o.push(T_TAG);
+            s(o, id);
+            s(o, name);
+            o.push(1);
+            o.push(0);
         }
         Op::Delete { id } => {
             o.push(T_DELETE);
@@ -109,6 +118,13 @@ fn encode(op: &Op, o: &mut Vec<u8>) {
             o.push(T_SYNCED);
             s(o, id);
             f(o, *at);
+            o.push(0);
+        }
+        Op::TagClean { id, at } => {
+            o.push(T_SYNCED);
+            s(o, id);
+            f(o, *at);
+            o.push(1);
         }
         Op::Workspace { name, spec } => {
             o.push(T_WORKSPACE);
@@ -195,14 +211,29 @@ fn decode(p: &[u8]) -> Option<Result<Op, u64>> {
             for _ in 0..n {
                 tags.push(c.s()?);
             }
-            Op::Put(Note { id, content, flagged, flag_type, folder, created, modified, accessed, lat, lon, tags, synced })
+            let tag_dirty = c.b().unwrap_or(0) != 0;
+            Op::Put(Note { id, content, flagged, flag_type, folder, created, modified, accessed, lat, lon, tags, tag_dirty, synced })
         }
         T_TOUCH => Op::Touch { id: c.s()?, at: c.f()? },
         T_MOVE => Op::Move { id: c.s()?, folder: c.folder()? },
         T_FLAG => Op::Flag { id: c.s()?, flagged: c.b()? != 0, flag_type: c.f()? as i64 },
-        T_TAG => Op::Tag { id: c.s()?, name: c.s()?, on: c.b()? != 0 },
+        T_TAG => {
+            let (id, name, on) = (c.s()?, c.s()?, c.b()? != 0);
+            if on && c.b().unwrap_or(1) == 0 {
+                Op::TagSynced { id, name }
+            } else {
+                Op::Tag { id, name, on }
+            }
+        }
         T_DELETE => Op::Delete { id: c.s()? },
-        T_SYNCED => Op::Synced { id: c.s()?, at: c.f()? },
+        T_SYNCED => {
+            let (id, at) = (c.s()?, c.f()?);
+            if c.b().unwrap_or(0) == 0 {
+                Op::Synced { id, at }
+            } else {
+                Op::TagClean { id, at }
+            }
+        }
         T_WORKSPACE => Op::Workspace { name: c.s()?, spec: c.s()? },
         T_GENERATION => return Some(Err(u64::from_le_bytes(c.take(8)?.try_into().unwrap()))),
         _ => return None,
@@ -419,8 +450,10 @@ mod tests {
             Op::Create { id: "a".into(), at: 1.0, folder: Folder::Inbox },
             Op::Splice { id: "a".into(), at: 2.0, pos: 0, del: 0, text: "héllo".into() },
             Op::Tag { id: "a".into(), name: "work".into(), on: true },
+            Op::TagSynced { id: "a".into(), name: "remote".into() },
             Op::Flag { id: "a".into(), flagged: true, flag_type: 3 },
             Op::Synced { id: "a".into(), at: 2.0 },
+            Op::TagClean { id: "a".into(), at: 2.0 },
             Op::Workspace { name: "w".into(), spec: "{}".into() },
             Op::Create { id: "b".into(), at: 3.0, folder: Folder::Archive },
             Op::Delete { id: "b".into() },
@@ -465,6 +498,55 @@ mod tests {
         assert_eq!(loaded.state.get("a").unwrap().content, "kept");
         let len = std::fs::metadata(dir.join("journal-0")).unwrap().len();
         assert_eq!(len, loaded.disk.journal_len, "torn bytes were truncated");
+    }
+
+    #[test]
+    fn unicode_ops_round_trip_through_the_journal() {
+        let dir = tmp();
+        let Loaded { mut state, mut disk, .. } = Disk::open(&dir).unwrap();
+        write(&mut disk, &mut state, Op::Create { id: "u".into(), at: 1.0, folder: Folder::Inbox });
+        write(&mut disk, &mut state, Op::Replace { id: "u".into(), at: 2.0, content: "日本語ノート 🚀".into() });
+        write(&mut disk, &mut state, Op::Tag { id: "u".into(), name: "🏷️优先级".into(), on: true });
+
+        let loaded = Disk::open(&dir).unwrap();
+        let note = loaded.state.get("u").unwrap();
+        assert_eq!(note.content, "日本語ノート 🚀");
+        assert_eq!(note.tags, ["🏷️优先级"]);
+        assert!(note.tag_dirty, "the local tag stayed queued");
+    }
+
+    #[test]
+    fn tag_queue_extensions_stay_compatible_with_legacy_records() {
+        let mut legacy_tag = vec![T_TAG];
+        s(&mut legacy_tag, "a");
+        s(&mut legacy_tag, "local");
+        legacy_tag.push(1);
+        assert_eq!(
+            decode(&legacy_tag),
+            Some(Ok(Op::Tag { id: "a".into(), name: "local".into(), on: true })),
+            "a pre-extension tag is a local queued tag",
+        );
+
+        let mut synced_tag = legacy_tag.clone();
+        synced_tag.push(0); // service-known tag: on, but not queued for upload
+        assert_eq!(
+            decode(&synced_tag),
+            Some(Ok(Op::TagSynced { id: "a".into(), name: "local".into() })),
+        );
+
+        let mut synced = vec![T_SYNCED];
+        s(&mut synced, "a");
+        f(&mut synced, 2.0);
+        assert_eq!(decode(&synced), Some(Ok(Op::Synced { id: "a".into(), at: 2.0 })));
+        synced.push(1);
+        assert_eq!(decode(&synced), Some(Ok(Op::TagClean { id: "a".into(), at: 2.0 })));
+
+        let mut note = Note::new("a".into(), 1.0, Folder::Inbox);
+        note.tag_dirty = true;
+        let mut framed = Vec::new();
+        frame(&Op::Put(note.clone()), &mut framed);
+        let payload_len = u32::from_le_bytes(framed[..4].try_into().unwrap()) as usize;
+        assert_eq!(decode(&framed[8..8 + payload_len]), Some(Ok(Op::Put(note))));
     }
 
     #[test]
