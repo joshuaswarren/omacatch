@@ -16,6 +16,7 @@ with it on disk. Its store lives in `~/.local/state/omacatch/store/`.
 | `bench/wake-modes.sh` | Wake latency as Hyprland sees it (launcher exec to `activewindowv2`), parked vs unmapped. |
 | `bench/ui-test.sh` | The app's UI test, on an isolated GTK Broadway display. |
 | `bench/cutover-check.sh` | A fresh native store pulls a generated library from the real Python sync service on loopback, pushes it back and syncs one edit. |
+| `bench/soak-check.sh` | Multi-device concurrent edits, conflict copies, Unicode tags/search, restart and offline queue recovery, torn journal replay, and 10k-note latency against the real sync service. |
 
 ## Design
 
@@ -83,7 +84,8 @@ with `Authorization: Bearer` from `sync.token_file`, read per request.
   is parsed or merged.
 - A push goes out 2 s after the first unpushed edit, and a pull runs every 5 s.
 - A failed request retries with exponential backoff. Pending edits stay queued locally until the
-  service accepts them.
+  service accepts them. A tag-only change keeps a durable `tag_dirty` mark because it does not
+  move the note's `modified` watermark.
 - The merge keeps newest-wins and conflict copies, but uses per-note watermarks: a side that has
   not moved past the last shared version is stale, not in conflict. The service's echo of this
   client's own push is therefore never a conflict, unlike the content-only merge.
@@ -216,5 +218,6 @@ cargo build --release          # needs gtk4 >= 4.14 and libadwaita >= 1.6 develo
 cargo test -p omacatch-core
 bash bench/ui-test.sh          # the window's own test, on a private Broadway display
 bash bench/cutover-check.sh    # pull, push and edit against the real sync service on loopback
+bash bench/soak-check.sh       # multi-device/offline/restart/journal soak against the real service
 target/release/omacatch        # wakes or starts the resident app
 ```

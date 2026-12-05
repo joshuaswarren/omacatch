@@ -134,7 +134,7 @@ impl Core {
 
     /// Notes with edits the sync service has not seen.
     pub fn unsynced(&self) -> usize {
-        self.state.notes().filter(|(_, n)| n.synced.is_none_or(|w| n.modified > w)).count()
+        self.state.notes().filter(|(_, n)| n.tag_dirty || n.synced.is_none_or(|w| n.modified > w)).count()
     }
 
     /// Every tag name in use, sorted, once.
@@ -407,6 +407,27 @@ mod tests {
         assert_eq!(e.call(|c| c.unsynced()), 1);
         e.op(Op::Replace { id: "a".into(), at: 5.0, content: "edited".into() });
         assert_eq!(e.call(|c| c.unsynced()), 2, "edited after its sync");
+    }
+
+    #[test]
+    fn a_tag_only_edit_still_counts_as_unsynced_and_survives_reopen() {
+        let d = dir();
+        let e = Engine::open(&d).unwrap();
+        e.op(Op::Create { id: "a".into(), at: 1.0, folder: Folder::Inbox });
+        e.op(Op::Replace { id: "a".into(), at: 2.0, content: "text".into() });
+        e.op(Op::Synced { id: "a".into(), at: 2.0 });
+        assert_eq!(e.call(|c| c.unsynced()), 0);
+        e.op(Op::Tag { id: "a".into(), name: "queued".into(), on: true });
+        assert_eq!(e.call(|c| c.unsynced()), 1, "the tag has not reached sync");
+        e.flush();
+        drop(e);
+
+        let e = Engine::open(&d).unwrap();
+        assert_eq!(e.call(|c| c.unsynced()), 1, "the tag queue mark survived restart");
+        e.op(Op::Synced { id: "a".into(), at: 2.0 });
+        assert_eq!(e.call(|c| c.unsynced()), 1, "a watermark alone does not prove the tag state");
+        e.op(Op::TagClean { id: "a".into(), at: 2.0 });
+        assert_eq!(e.call(|c| c.unsynced()), 0);
     }
 
     #[test]
