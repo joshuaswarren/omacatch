@@ -25,6 +25,7 @@ GLOBAL_ACTIONS: dict[tuple[bool, bool, str], str] = {
     (True, False, "comma"): "settings",
     (True, False, "s"): "save-workspace",
     (True, False, "r"): "refresh-list",
+    (True, False, "w"): "close-window",
     (True, False, "Return"): "run-action",
     (True, False, "KP_Enter"): "run-action",
 }
