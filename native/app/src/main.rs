@@ -326,6 +326,10 @@ fn wire(ui: &Rc<Ui>, new_btn: &gtk::Button) {
                 u.window.close();
                 return glib::Propagation::Stop;
             }
+            Key::w if ctrl => {
+                u.window.close();
+                return glib::Propagation::Stop;
+            }
             Key::k if ctrl => {
                 palette::open(&u);
                 return glib::Propagation::Stop;

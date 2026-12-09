@@ -8,7 +8,7 @@ sync state, and the syntax badge.
 Keys: everything is Ctrl-modified (keys.resolve) and works from any focus —
 bare j/k/f/e/Delete never hijack typing. Ctrl+1 toggles the left drawer,
 Ctrl+2 the action drawer, Ctrl+Shift+F focus mode (chrome hidden),
-Ctrl+, settings. Launch-to-type: on present, the last active note reopens
+Ctrl+, settings, Ctrl+W closes the window (service stays resident). Launch-to-type: on present, the last active note reopens
 if touched within the configured timeout, else a fresh blank note; empty
 never-typed notes are cleaned up on switch/close/timeout.
 """
@@ -425,6 +425,7 @@ class MainWindow(Gtk.ApplicationWindow):
             "history": self._show_history,
             "settings": self._show_settings,
             "save-workspace": self.save_workspace,
+            "close-window": self.close,
             "refresh-list": lambda: self.list.reload(self.list.search.get_text()),
             "run-action": self._run_selected_action,
             "focus-mode": self._toggle_focus_mode,

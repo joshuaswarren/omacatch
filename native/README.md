@@ -57,7 +57,7 @@ fresh note opens.
 
 **Resident app.**
 - An advisory lock in `$XDG_RUNTIME_DIR/omacatch/` keeps one instance.
-- Closing the window hides it, and the process stays.
+- Closing the window (Escape or Ctrl+W) hides it, and the process stays.
 - The launcher writes `show` to `omacatch.sock`. A wake costs a socket write and a `present()`,
   not a process start.
 - On Hyprland, hiding parks the window on the special workspace `special:omacatch`, so it stays

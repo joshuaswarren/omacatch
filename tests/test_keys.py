@@ -29,6 +29,7 @@ def test_ctrl_shortcuts_work_in_every_focus():
         assert keys.resolve(True, False, "h", focus) == "history"
         assert keys.resolve(True, False, "comma", focus) == "settings"
         assert keys.resolve(True, False, "s", focus) == "save-workspace"
+        assert keys.resolve(True, False, "w", focus) == "close-window"
         assert keys.resolve(True, False, "Return", focus) == "run-action"
         assert keys.resolve(True, True, "f", focus) == "focus-mode"
 
